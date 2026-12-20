@@ -26,7 +26,7 @@ For a plan of several dependent tickets on one integration branch, use `implemen
 
 - The issue is open and labelled `ready-for-agent` (or the tracker's mapping for it).
 - It is unassigned, or assigned to you.
-- No blocker is open: every `blockedBy` node and every "Blocked by #m" in the body is closed.
+- No blocker is open, as `issue-tracker.md` defines blocking.
 - No linked pull request is open, except a draft on this skill's own branch `issue-<n>-*` (a resume). Check each `closedByPullRequestsReferences` entry with `gh pr view <url> --json state,isDraft,headRefName`.
 - It states acceptance criteria or a testable outcome.
 
