@@ -14,15 +14,13 @@ Arguments:
 - `issues=<n>,<n>`: consider only these issues.
 - `label=<label>`: consider only issues that also carry this label.
 
-The triage labels and issue tracker are in `docs/agents/` on the default branch (`git show origin/<default>:docs/agents/triage-labels.md`; the local checkout may be on another branch). Use its label names wherever this skill says `ready-for-agent` or `needs-info`, and `issue-tracker.md`'s definition of an open blocker. If the files are missing, stop and say the repo needs onboarding.
+The triage labels and issue tracker are in `docs/agents/` on the default branch (`git show origin/<default>:docs/agents/triage-labels.md`; the local checkout may be on another branch). Use `triage-labels.md`'s names wherever this skill says `ready-for-agent` or `needs-info`, and `issue-tracker.md`'s definition of an open blocker. If the files are missing, stop and say the repo needs onboarding.
 
-Keep a **tried** list for the whole run, with each issue's outcome.
+Keep a **tried** list for the whole run, with each issue's outcome, and a **skipped** list, rebuilt each pass.
 
 ## 1. Pick the next issue
 
-Fetch `gh issue list --state open --label <ready-for-agent> [--label <label>] --limit 1000 --json number,blockedBy,body`, keep only `issues=` if given, and drop the tried list. **Skip** any with an open blocker, and replace the skipped list with this pass's skips, each with its open blockers. Skipped issues are not tried, so every pass checks them again: a merge can close their blockers.
-
-The `issue-to-pr` gate still owns every other eligibility rule.
+Fetch `gh issue list --state open --label <ready-for-agent> [--label <label>] --limit 1000 --json number,blockedBy,body`, keep only `issues=` if given, and remove issues already tried. **Skip** any with an open blocker (a body-line blocker's state needs `gh issue view <m> --json state`), recording it on the skipped list with its open blockers. Skipped issues are not tried, so every pass checks them again: a merge can close their blockers. The `issue-to-pr` gate owns every other eligibility rule.
 
 Done when the lowest-numbered issue left is picked. If none is left, go to "Summary".
 
@@ -36,23 +34,21 @@ Wait for it to finish, then classify the outcome from the tracker:
 - **parked**: the issue carries `needs-info`. The latest issue comment holds the question or the reason it stopped.
 - **not taken**: the issue still carries `ready-for-agent` and has no ready PR: the `issue-to-pr` gate refused it, or the worker ended without handing over. Take the reason from the subagent's final message, since neither case leaves one on the tracker.
 
-Done when the issue is classified into one outcome.
+Done when the issue is classified into one outcome. Then go to step 3 for a **ready** PR with `merge`, otherwise back to step 1.
 
 ## 3. Merge (with `merge` only)
 
-For a **ready** PR whose last commit has green CI (`gh pr checks <pr>`; a repo with no checks counts as green):
+If the PR's last commit lacks green CI (`gh pr checks <pr>`; a repo with no checks counts as green), record it as ready (unmerged). Otherwise:
 
 1. Merge it with an allowed method (`gh repo view --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed`), squash where several are allowed, passing `--match-head-commit <the sha whose CI you checked>`. Merge through branch protection only: if the merge is refused, record the PR as ready (unmerged) with the error and go back to step 1. Otherwise record **merged**.
 2. Wait for the post-merge workflow runs on the default branch: get the merge sha from `gh pr view <pr> --json mergeCommit`, poll `gh run list --commit <sha>` until runs appear (none within five minutes means the repo has no post-merge workflows), then `gh run watch <id> --exit-status` for each. List the runs once more after they finish, since some start late, and watch any new ones.
 3. If any run fails, record the failing run's link and go to "Summary".
 
-Record any other **ready** PR as ready (unmerged).
-
 Done when the PR is merged and every post-merge run is green, or it is recorded as unmerged. Then go back to step 1.
 
 ## Summary
 
-Report the tried issues in order, then the issues skipped on the last pass, each with its outcome and link:
+Report the tried issues in order, each with its outcome and link, then the skipped list:
 
 - merged (PR link)
 - ready, unmerged (PR link)
