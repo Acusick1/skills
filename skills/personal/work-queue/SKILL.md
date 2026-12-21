@@ -16,17 +16,13 @@ Arguments:
 
 The triage labels and issue tracker are in `docs/agents/` on the default branch (`git show origin/<default>:docs/agents/triage-labels.md`; the local checkout may be on another branch). Use its label names wherever this skill says `ready-for-agent` or `needs-info`, and `issue-tracker.md`'s definition of an open blocker. If the files are missing, stop and say the repo needs onboarding.
 
-An issue's **linked PRs** are its `closedByPullRequestsReferences`; read each with `gh pr view <url> --json state,isDraft,headRefName`. Keep a **tried** list for the whole run, with each issue's outcome.
+Keep a **tried** list for the whole run, with each issue's outcome.
 
 ## 1. Pick the next issue
 
-Fetch `gh issue list --state open --label <ready-for-agent> [--label <label>] --limit 1000 --json number,assignees,blockedBy,closedByPullRequestsReferences,body`, keep only `issues=` if given, and drop the tried list. **Skip** any that:
+Fetch `gh issue list --state open --label <ready-for-agent> [--label <label>] --limit 1000 --json number,blockedBy,body`, keep only `issues=` if given, and drop the tried list. **Skip** any with an open blocker, and replace the skipped list with this pass's skips, each with its open blockers. Skipped issues are not tried, so every pass checks them again: a merge can close their blockers.
 
-- has an open blocker,
-- is assigned to anyone but you (`gh api user --jq .login`),
-- has an open linked PR other than a draft on `issue-<n>-*` (`issue-to-pr`'s stopped work, which it resumes).
-
-Replace the skipped list with this pass's skips and their reasons. Skipped issues are not tried, so every pass checks them again: a merge or a human can clear the reason.
+The `issue-to-pr` gate still owns every other eligibility rule.
 
 Done when the lowest-numbered issue left is picked. If none is left, go to "Summary".
 
@@ -36,7 +32,7 @@ Dispatch a subagent whose instruction is: "Call the Skill tool with `issue-to-pr
 
 Wait for it to finish, then classify the outcome from the tracker:
 
-- **ready**: a linked PR on `issue-<n>-*` is open and not a draft.
+- **ready**: a linked PR (`gh issue view <n> --json closedByPullRequestsReferences`, then `gh pr view <url> --json state,isDraft,headRefName`) on `issue-<n>-*` is open and not a draft.
 - **parked**: the issue carries `needs-info`. The latest issue comment holds the question or the reason it stopped.
 - **not taken**: the issue still carries `ready-for-agent` and has no ready PR: the `issue-to-pr` gate refused it, or the worker ended without handing over. Take the reason from the subagent's final message, since neither case leaves one on the tracker.
 
@@ -62,6 +58,6 @@ Report the tried issues in order, then the issues skipped on the last pass, each
 - ready, unmerged (PR link)
 - parked (link to the question or reason comment)
 - not taken (with the reason)
-- skipped (with the reason)
+- skipped (with its open blockers)
 
 Then state why the loop stopped: no issue left to pick, or the failing post-merge run's link.
