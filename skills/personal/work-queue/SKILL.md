@@ -11,22 +11,22 @@ Drains a repo's `ready-for-agent` issues, one at a time, in this session's repo.
 Arguments:
 
 - `merge`: merge PRs that `issue-to-pr` marks ready.
-- `issues=<n>,<n>`: only these issues are candidates.
-- `label=<label>`: only issues that also carry this label are candidates.
+- `issues=<n>,<n>`: consider only these issues.
+- `label=<label>`: consider only issues that also carry this label.
 
 The triage labels and issue tracker are in `docs/agents/` on the default branch (`git show origin/<default>:docs/agents/triage-labels.md`; the local checkout may be on another branch). Use its label names wherever this skill says `ready-for-agent` or `needs-info`, and `issue-tracker.md`'s definition of an open blocker. If the files are missing, stop and say the repo needs onboarding.
 
-An issue's **linked PRs** are its `closedByPullRequestsReferences`; read each with `gh pr view <url> --json state,isDraft,headRefName`. Keep a **tried** list for the whole run: every issue dispatched in step 2, with its outcome.
+An issue's **linked PRs** are its `closedByPullRequestsReferences`; read each with `gh pr view <url> --json state,isDraft,headRefName`. Keep a **tried** list for the whole run, with each issue's outcome.
 
 ## 1. Pick the next issue
 
-Fetch the open `ready-for-agent` issues with `gh issue list --json number,assignees,closedByPullRequestsReferences,body`, narrowed by `issues=` and `label=`, minus the tried list. **Skip** any that:
+Fetch `gh issue list --state open --label <ready-for-agent> [--label <label>] --limit 1000 --json number,assignees,blockedBy,closedByPullRequestsReferences,body`, keep only `issues=` if given, and drop the tried list. **Skip** any that:
 
 - has an open blocker,
-- is assigned to someone else,
-- has an open linked PR other than a draft on `issue-<n>-*` (stopped work `issue-to-pr` resumes).
+- is assigned to anyone but you (`gh api user --jq .login`),
+- has an open linked PR other than a draft on `issue-<n>-*` (`issue-to-pr`'s stopped work, which it resumes).
 
-Record each skipped issue with its reason. Skipped issues are not tried: every pass checks them again, since a merge can unblock them.
+Replace the skipped list with this pass's skips and their reasons. Skipped issues are not tried, so every pass checks them again: a merge or a human can clear the reason.
 
 Done when the lowest-numbered issue left is picked. If none is left, go to "Summary".
 
