@@ -14,8 +14,14 @@ from typing import Any
 GH_TIMEOUT_SECONDS = 60
 AGENT_MARKER = "<!-- work-ticket:agent -->"
 TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
-BLOCKED_BY_LINE = re.compile(r"^\s*blocked by:?\s+(.*)$", re.IGNORECASE | re.MULTILINE)
+BLOCKED_BY = re.compile(r"^(?P<lead>[\s#*-]*)blocked by\b(?P<rest>.*)$", re.IGNORECASE)
+HEADING = re.compile(r"^#+\s")
+LOCAL_ISSUE = re.compile(r"(?<![\w/-])#(\d+)")
 LABEL_ROW = re.compile(r"^\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|", re.MULTILINE)
+
+
+class IssueGone(RuntimeError):
+    """The issue was deleted, moved or never existed."""
 
 
 @dataclass(frozen=True)
@@ -27,7 +33,7 @@ class Comment:
 
     @property
     def from_person(self) -> bool:
-        return self.trusted and AGENT_MARKER not in self.body
+        return self.trusted and not self.body.startswith(AGENT_MARKER)
 
 
 @dataclass(frozen=True)
@@ -50,6 +56,28 @@ class Issue:
     pull_requests: tuple[str, ...]
 
 
+def named_blockers(body: str) -> set[int]:
+    """Blockers written in the body: on the "Blocked by" line, or listed under it."""
+    found: set[int] = set()
+    lines = iter(body.splitlines())
+    for line in lines:
+        match = BLOCKED_BY.match(line)
+        if not match:
+            continue
+        found |= {int(n) for n in LOCAL_ISSUE.findall(match["rest"])}
+        if match["rest"].strip(" :*"):
+            continue
+        listed = False
+        for below in lines:
+            if HEADING.match(below) or (
+                listed and not below.strip() and "#" not in match["lead"]
+            ):
+                break
+            listed = listed or bool(below.strip())
+            found |= {int(n) for n in LOCAL_ISSUE.findall(below)}
+    return found
+
+
 ISSUE_FIELDS = (
     "number,title,state,labels,assignees,body,blockedBy,closedByPullRequestsReferences"
 )
@@ -60,17 +88,25 @@ class GitHub:
         self.repo = repo
 
     def _run(self, *args: str, stdin: str | None = None) -> str:
-        result = subprocess.run(
-            ["gh", *args],
-            cwd=self.repo,
-            check=False,
-            capture_output=True,
-            text=True,
-            input=stdin or "",
-            timeout=GH_TIMEOUT_SECONDS,
-        )
+        try:
+            result = subprocess.run(
+                ["gh", *args],
+                cwd=self.repo,
+                check=False,
+                capture_output=True,
+                text=True,
+                input=stdin or "",
+                timeout=GH_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(
+                f"gh {args[0]} timed out; a locked keyring can cause this"
+            ) from error
         if result.returncode:
-            raise RuntimeError(f"gh {' '.join(args[:3])}: {result.stderr.strip()}")
+            message = f"gh {' '.join(args[:3])}: {result.stderr.strip()}"
+            if args[0] == "issue" and "Could not resolve" in message:
+                raise IssueGone(message)
+            raise RuntimeError(message)
         return result.stdout
 
     def _json(self, *args: str, stdin: str | None = None) -> Any:
@@ -99,6 +135,8 @@ class GitHub:
         try:
             text = self._run("api", path, "-H", "Accept: application/vnd.github.raw")
         except RuntimeError as error:
+            if "HTTP 404" not in str(error):
+                raise
             raise RuntimeError(
                 "docs/agents/triage-labels.md is missing on the default branch; "
                 "the repo needs onboarding"
@@ -110,20 +148,17 @@ class GitHub:
         return names
 
     def _is_open(self, issue: int) -> bool:
-        return (
-            self._json("issue", "view", str(issue), "--json", "state")["state"]
-            == "OPEN"
-        )
+        try:
+            data = self._json("issue", "view", str(issue), "--json", "state")
+        except IssueGone:
+            return False
+        return data["state"] == "OPEN"
 
     def _issue(self, data: dict[str, Any]) -> Issue:
         native = {
             b["number"] for b in data["blockedBy"]["nodes"] if b["state"] == "OPEN"
         }
-        named = {
-            int(n)
-            for line in BLOCKED_BY_LINE.findall(data["body"])
-            for n in re.findall(r"#(\d+)", line)
-        }
+        named = named_blockers(data["body"])
         return Issue(
             number=data["number"],
             title=data["title"],

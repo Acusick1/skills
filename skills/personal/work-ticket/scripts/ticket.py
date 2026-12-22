@@ -7,9 +7,8 @@ import argparse
 import fcntl
 import json
 import os
-import subprocess
 import sys
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
@@ -27,11 +26,12 @@ from claims import (
     new_token,
     now,
 )
-from github import Comment, GitHub, Issue, PullRequest
+from github import Comment, GitHub, Issue, IssueGone, PullRequest
 
 STALE_AFTER = timedelta(hours=2)
 START_WITHIN = timedelta(minutes=30)
-CHECKS_BEFORE_DEAD = 2
+# Longer than one check, so a thread that looks idle once is not declared dead.
+DEAD_AFTER = timedelta(minutes=20)
 FAILED_STARTS_BEFORE_PAUSE = 2
 
 
@@ -56,6 +56,19 @@ class Refused(Exception):
     """The command does not apply to the ticket as it stands."""
 
 
+def unavailable(github: Tracker, issue: Issue) -> str | None:
+    """Why the queue must leave a ticket with no history alone."""
+    if not issue.open:
+        return "closed"
+    if issue.open_blockers:
+        return f"blocked by {issue.open_blockers}"
+    if issue.assignees:
+        return "assigned, so someone has it"
+    if any(github.pull_request(url).state == "OPEN" for url in issue.pull_requests):
+        return "already has a pull request"
+    return None
+
+
 @dataclass
 class Tickets:
     """What the thread working on a ticket can do with it."""
@@ -66,49 +79,60 @@ class Tickets:
     def start(
         self, issue: int, token: str | None = None, takeover: bool = False
     ) -> dict[str, Any]:
-        stored = self.store.read(issue)
-        if token:
-            stored = self.store.held(issue, token)
-            if stored.claim.state is not State.RESERVED:
-                raise Refused(f"issue {issue} has already been started")
-        elif stored and stored.claim.state in HELD and not takeover:
-            raise Refused(
-                f"issue {issue} is being worked on by {stored.claim.holder}, last "
-                f"active {stored.claim.at:%Y-%m-%d %H:%M} UTC; takeover is explicit"
-            )
+        """Take the ticket. Repeating it with the same token finishes a start that
+        failed partway."""
+        stored = self.store.held(issue, token) if token else self.store.read(issue)
         base = stored.claim if stored else None
-        claim = Claim(
+        if base and base.state in HELD and not token and not takeover:
+            raise Refused(
+                f"issue {issue} is being worked on by {base.holder}, last active "
+                f"{base.at:%Y-%m-%d %H:%M} UTC; takeover is explicit"
+            )
+        details = self.github.issue(issue)
+        comments = self.github.comments(issue)
+        pr = self.github.pull_request(base.pr) if base and base.pr else None
+
+        origin = base
+        if base and base.state in HELD:
+            origin = Claim.from_dict(base.previous) if base.previous else None
+        fresh = Claim(State.RUNNING, new_token(), self.github.login, now())
+        claim = replace(
+            base or fresh,
             state=State.RUNNING,
-            token=token or new_token(),
+            token=token or fresh.token,
             holder=self.github.login,
             at=now(),
             instance=base.instance if base and token else None,
-            handoff_comment=base.handoff_comment if base else None,
-            question_comment=base.question_comment if base else None,
-            seen_comment=base.seen_comment if base else 0,
-            pr=base.pr if base else None,
+            seen_comment=max((c.id for c in comments), default=0),
+            handled_review=pr.changes_requested_at if pr else None,
+            previous=origin.to_dict() if origin else None,
         )
         if token:
             self.store.update(issue, token, lambda _: claim)
         else:
             self.store.write(issue, claim, stored.sha if stored else None)
 
-        details = self.github.issue(issue)
-        pr = self.github.pull_request(claim.pr) if claim.pr else None
+        # From here the caller must always receive the token.
+        warnings: list[str] = []
+
+        def attempt(change: Callable[[], None]) -> None:
+            try:
+                change()
+            except RuntimeError as error:
+                warnings.append(str(error))
+
         if pr and pr.state == "OPEN" and not pr.draft:
-            self.github.convert_to_draft(pr.url)
+            attempt(lambda: self.github.convert_to_draft(pr.url))
         # A ticket with no history keeps its labels and assignee, so that
         # issue-to-pr's gate judges it exactly as it would without a queue.
-        if takeover or (base and (base.previous or base.state is not State.RESERVED)):
-            self.github.set_labels(
-                details, "ready-for-agent", {"needs-info", "needs-triage"}
+        if takeover or origin:
+            attempt(
+                lambda: self.github.set_labels(
+                    details, "ready-for-agent", {"needs-info", "needs-triage"}
+                )
             )
-            self.github.assign_only_me(details)
-        replies = [
-            c
-            for c in self.github.comments(issue)
-            if c.id > claim.seen_comment and c.from_person
-        ]
+            attempt(lambda: self.github.assign_only_me(details))
+        since = (origin or claim).seen_comment
         return {
             "token": claim.token,
             "title": details.title,
@@ -116,9 +140,12 @@ class Tickets:
             "question_comment": claim.question_comment,
             "pr": claim.pr,
             "changes_requested": bool(pr and pr.changes_requested_at),
-            "replies": [{"author": c.author, "body": c.body} for c in replies]
-            if claim.question_comment
-            else [],
+            "replies": [
+                {"author": c.author, "body": c.body}
+                for c in comments
+                if c.id > since and c.from_person
+            ],
+            "warnings": warnings,
         }
 
     def verify(self, issue: int, token: str) -> None:
@@ -139,35 +166,34 @@ class Tickets:
     ) -> None:
         """Hand the ticket to a person. While a question is open, the default is
         to stay silent or edit it: only `new` posts a second comment."""
-        # A park that failed halfway is safe to run again with the same token.
-        parkable = HELD | {State.PARKED}
-        question = self.store.held(issue, token, parkable).claim.question_comment
+        question = self.store.held(issue, token).claim.question_comment
         if body is None and question is None:
             raise Refused("say what a person needs to answer")
-        body = checked(body) if body is not None else None
-        seen = max((c.id for c in self.github.comments(issue)), default=0)
-        # Labels first: a parked ticket still labelled ready counts as answered.
+        # The state changes last: a parked ticket still labelled ready counts as
+        # answered, and one without its comment would wait unseen.
+        text = (
+            f"{checked(body)}\n\nReply here and an agent will pick this up again."
+            if body is not None
+            else None
+        )
         self.github.set_labels(
             self.github.issue(issue), "needs-info", {"ready-for-agent"}
         )
+        if text and question and not new:
+            self.github.edit_comment(question, text)
+        elif text:
+            question = self.github.post_comment(issue, text)
         self.store.update(
             issue,
             token,
-            lambda c: replace(c, state=State.PARKED, instance=None, seen_comment=seen),
-            parkable,
+            lambda c: replace(
+                c,
+                state=State.PARKED,
+                instance=None,
+                question_comment=question,
+                previous=None,
+            ),
         )
-        if body is not None:
-            text = f"{body}\n\nReply here and an agent will pick this up again."
-            if question and not new:
-                self.github.edit_comment(question, text)
-            else:
-                posted = self.github.post_comment(issue, text)
-                self.store.update(
-                    issue,
-                    token,
-                    lambda c: replace(c, question_comment=posted),
-                    parkable,
-                )
 
     def finish(self, issue: int, token: str, pr: str) -> None:
         found = self.github.pull_request(pr)
@@ -177,13 +203,26 @@ class Tickets:
             issue,
             token,
             lambda c: replace(
-                c, state=State.IN_REVIEW, instance=None, pr=pr, question_comment=None
+                c,
+                state=State.IN_REVIEW,
+                instance=None,
+                pr=pr,
+                question_comment=None,
+                previous=None,
             ),
         )
 
     def release(self, issue: int, token: str) -> None:
-        """Undo a claim, restoring the state it was picked up from."""
+        """Give the ticket back without a comment. Refused when the queue would
+        only pick it up again."""
         stored = self.store.held(issue, token)
+        if stored.claim.state is State.RUNNING:
+            details = self.github.issue(issue)
+            if stored.claim.previous or not unavailable(self.github, details):
+                raise Refused("the queue would pick this up again; park it instead")
+        self.restore(issue, stored)
+
+    def restore(self, issue: int, stored: Stored) -> None:
         if stored.claim.previous:
             self.store.write(issue, Claim.from_dict(stored.claim.previous), stored.sha)
         else:
@@ -197,7 +236,6 @@ class LocalState:
 
     instance: str = field(default_factory=new_token)
     threads: dict[str, str] = field(default_factory=dict)
-    missing: dict[str, int] = field(default_factory=dict)
     failed_starts: int = 0
 
 
@@ -225,8 +263,10 @@ class Queue:
     github: Tracker
     local: LocalState
     log: list[str] = field(default_factory=list)
+    unstarted: set[int] = field(default_factory=set)
 
     def threads(self) -> dict[str, str | None]:
+        _ = self.github.labels  # Setup relies on this to report a missing mapping.
         return {
             str(n): self.local.threads.get(str(n))
             for n, stored in self.store.read_all().items()
@@ -247,8 +287,9 @@ class Queue:
         busy = [n for n, s in claims.items() if self._still_held(n, s, running)]
         mine = [n for n in busy if self._mine(claims[n].claim)]
         live = {str(n) for n in mine}
+        if self.local.threads.keys() - live - {str(n) for n in self.unstarted}:
+            self.local.failed_starts = 0
         self.local.threads = {n: t for n, t in self.local.threads.items() if n in live}
-        self.local.missing = {n: c for n, c in self.local.missing.items() if n in live}
         if mine:
             return self._result("busy", issues=mine)
         if self.local.failed_starts >= FAILED_STARTS_BEFORE_PAUSE:
@@ -262,19 +303,15 @@ class Queue:
         # Checking on threads may have released or parked some of these.
         claims = self.store.read_all()
         for issue, stored in self._candidates(claims, issues, label):
-            claim = Claim(
+            fresh = Claim(State.RESERVED, new_token(), self.github.login, now())
+            claim = replace(
+                stored.claim if stored else fresh,
                 state=State.RESERVED,
-                token=new_token(),
-                holder=self.github.login,
-                at=now(),
+                token=fresh.token,
+                holder=fresh.holder,
+                at=fresh.at,
                 instance=self.local.instance,
-                handoff_comment=stored.claim.handoff_comment if stored else None,
-                question_comment=stored.claim.question_comment if stored else None,
-                seen_comment=stored.claim.seen_comment if stored else 0,
-                pr=stored.claim.pr if stored else None,
-                previous=replace(stored.claim, previous=None).to_dict()
-                if stored
-                else None,
+                previous=stored.claim.to_dict() if stored else None,
             )
             try:
                 self.store.write(issue.number, claim, stored.sha if stored else None)
@@ -301,41 +338,49 @@ class Queue:
                 self._give_up(issue, stored)
                 return False
             if issue in running:
-                self.local.missing.pop(str(issue), None)
                 if claim.state is State.RUNNING:
                     self.local.failed_starts = 0
                 self.store.update(issue, claim.token, lambda c: c)
                 return True
-            if claim.state is State.RESERVED:
-                if age < START_WITHIN:
-                    return True
-                self.local.failed_starts += 1
-                self._give_up(issue, stored)
-                return False
-            checks = self.local.missing.get(str(issue), 0) + 1
-            self.local.missing[str(issue)] = checks
-            if checks < CHECKS_BEFORE_DEAD:
+            if age < (START_WITHIN if claim.state is State.RESERVED else DEAD_AFTER):
                 return True
             self._give_up(issue, stored)
             return False
         except (ClaimConflict, ClaimLost):
             self.log.append(f"#{issue}: changed during the check")
-            return False
+            return True
+        except RuntimeError as error:
+            # An unreachable ticket still counts as this launcher's, so that one
+            # failed call cannot start a second thread.
+            self.log.append(f"#{issue}: {error}")
+            return self._mine(claim)
 
     def _give_up(self, issue: int, stored: Stored) -> None:
         tickets = Tickets(self.store, self.github)
         claim = stored.claim
         if claim.state is State.RESERVED:
+            tickets.restore(issue, stored)
             self.log.append(f"#{issue}: its thread never started")
-            tickets.release(issue, claim.token)
+            if self._mine(claim):
+                self.unstarted.add(issue)
+                self.local.failed_starts += 1
             return
-        if not self.github.issue(issue).open:
+        try:
+            finished = not self.github.issue(issue).open
+        except IssueGone:
+            finished = True
+        if finished:
             self.store.delete(issue, stored.sha)
             return
-        self.log.append(f"#{issue}: its thread stopped, parked")
         # A fresh token first, so the silent thread cannot act on the ticket and
         # only one launcher comments.
-        fenced = replace(claim, token=new_token(), instance=None)
+        fenced = replace(
+            claim,
+            token=new_token(),
+            instance=None,
+            at=now(),
+            restart_after=max((c.id for c in self.github.comments(issue)), default=0),
+        )
         self.store.write(issue, fenced, stored.sha)
         tickets.park(
             issue,
@@ -345,6 +390,7 @@ class Queue:
             'Reply with anything, such as "try again", to restart it.',
             new=True,
         )
+        self.log.append(f"#{issue}: its thread stopped, parked")
 
     def _candidates(
         self,
@@ -365,37 +411,48 @@ class Queue:
         for number, stored in claims.items():
             if stored.claim.state in HELD:
                 continue
-            issue = self.github.issue(number)
-            if not issue.open:
-                try:
+            try:
+                issue = self.github.issue(number)
+                if not issue.open:
                     self.store.delete(number, stored.sha)
-                except ClaimConflict:
-                    self.log.append(f"#{number}: changed during the check")
-                continue
-            if self._wants_agent(issue, stored.claim) and wanted(issue):
-                yield issue, stored
+                elif self._wants_agent(issue, stored) and wanted(issue):
+                    yield issue, stored
+            except IssueGone:
+                self.store.delete(number, stored.sha)
+            except (ClaimConflict, RuntimeError) as error:
+                self.log.append(f"#{number}: {error}")
 
         for issue in sorted(self.github.ready_issues(), key=lambda i: i.number):
             if issue.number in claims or not wanted(issue):
                 continue
-            if issue.assignees:
-                self.log.append(f"#{issue.number}: assigned, so someone has it")
-            elif issue.pull_requests:
-                self.log.append(f"#{issue.number}: already has a pull request")
+            try:
+                reason = unavailable(self.github, issue)
+            except RuntimeError as error:
+                reason = str(error)
+            if reason:
+                self.log.append(f"#{issue.number}: {reason}")
             else:
                 yield issue, None
 
-    def _wants_agent(self, issue: Issue, claim: Claim) -> bool:
+    def _wants_agent(self, issue: Issue, stored: Stored) -> bool:
+        claim = stored.claim
         if claim.state is State.PARKED:
             return self.github.labels["ready-for-agent"] in issue.labels or any(
-                c.from_person and c.id > claim.seen_comment
+                c.from_person and c.id > max(claim.seen_comment, claim.restart_after)
                 for c in self.github.comments(issue.number)
             )
         if claim.pr is None:
             return False
         pr = self.github.pull_request(claim.pr)
-        requested = pr.changes_requested_at
-        return pr.state == "OPEN" and requested is not None and requested > claim.at
+        if pr.state == "MERGED":
+            # Reopened after the merge, so its history no longer applies.
+            self.store.delete(issue.number, stored.sha)
+            return False
+        if pr.state != "OPEN":
+            self.log.append(f"#{issue.number}: open, but its pull request is not")
+            return False
+        requested, handled = pr.changes_requested_at, claim.handled_review
+        return requested is not None and (handled is None or requested > handled)
 
 
 def checked(body: str) -> str:
@@ -509,15 +566,8 @@ def main() -> int:
     except (Refused, ClaimConflict) as error:
         print(f"refused: {error}", file=sys.stderr)
         return 2
-    except subprocess.TimeoutExpired as error:
-        print(
-            f"timed out: {error.cmd[0]}; a locked keyring can cause this",
-            file=sys.stderr,
-        )
-        return 1
-    except (RuntimeError, subprocess.CalledProcessError) as error:
-        detail = getattr(error, "stderr", None) or error
-        print(f"error: {detail}", file=sys.stderr)
+    except RuntimeError as error:
+        print(f"error: {error}", file=sys.stderr)
         return 1
     return 0
 

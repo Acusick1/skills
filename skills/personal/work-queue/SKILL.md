@@ -29,7 +29,7 @@ A launcher needs three things from its tool: a schedule, a way to open a thread 
 
 One pass, whoever runs it:
 
-1. `ticket threads --launcher <tool>` lists the tickets this launcher is waiting on, with their thread ids. Look up each thread's status in the tool.
+1. `ticket threads --launcher <tool>` lists the tickets this launcher is waiting on, with their thread ids. Look up each thread's status in the tool; a `null` id was never recorded, so find that thread by its title.
 2. `ticket next --launcher <tool> --running <issues whose thread is running>`, plus `--merge`, `--issues <n>,<n>` or `--label <label>` as configured.
 3. On `start`, open a thread titled `#<issue> <title>` with this prompt, then record it with `ticket launched <issue> --launcher <tool> --thread <id>`:
 

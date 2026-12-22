@@ -4,6 +4,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 
 from claims import ClaimStore
-from github import AGENT_MARKER, Comment, Issue, PullRequest
+from github import AGENT_MARKER, Comment, Issue, IssueGone, PullRequest
 from ticket import LocalState, Queue, Tickets
 
 
@@ -32,6 +33,7 @@ class FakeGitHub:
     prs: dict[str, PullRequest] = field(default_factory=dict)
     edits: list[int] = field(default_factory=list)
     main_red: bool = False
+    broken: bool = False
     last_id: int = 0
 
     def add(self, number: int, **changes: object) -> None:
@@ -50,6 +52,8 @@ class FakeGitHub:
         return self.last_id
 
     def issue(self, number: int) -> Issue:
+        if number not in self.all_issues:
+            raise IssueGone("Could not resolve to an issue")
         return self.all_issues[number]
 
     def ready_issues(self) -> list[Issue]:
@@ -63,6 +67,8 @@ class FakeGitHub:
         return list(self.all_comments.get(issue, []))
 
     def post_comment(self, issue: int, body: str) -> int:
+        if self.broken:
+            raise RuntimeError("GitHub is down")
         return self.say(issue, f"{AGENT_MARKER}\n{body}", self.login)
 
     def edit_comment(self, comment: int, body: str) -> None:
@@ -83,6 +89,8 @@ class FakeGitHub:
         return self.prs[url]
 
     def convert_to_draft(self, url: str) -> None:
+        if self.broken:
+            raise RuntimeError("drafts are not available")
         self.prs[url] = replace(self.prs[url], draft=True)
 
     def default_branch_failing(self) -> bool:
@@ -120,8 +128,6 @@ def queue(make_queue: Callable[[], Queue]) -> Queue:
 @pytest.fixture
 def age(store: ClaimStore) -> Callable[..., None]:
     def _age(issue: int, **delta: float) -> None:
-        from datetime import timedelta
-
         stored = store.read(issue)
         assert stored
         old = replace(stored.claim, at=stored.claim.at - timedelta(**delta))

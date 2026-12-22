@@ -58,18 +58,18 @@ class TestStart:
     def test_active_ticket_needs_explicit_takeover(
         self, queue: Queue, tickets: Tickets, github: FakeGitHub
     ) -> None:
-        github.add(1, assignees=frozenset())
+        github.add(1)
         issue, old = launch(queue, tickets)
         with pytest.raises(Refused, match="takeover is explicit"):
             tickets.start(issue)
         tickets.start(issue, takeover=True)
+        github.prs[PR] = PullRequest(PR, "OPEN", False, None)
         for act in (
             lambda: tickets.verify(issue, old),
             lambda: tickets.handoff(issue, old, "x"),
             lambda: tickets.park(issue, old, "x"),
             lambda: tickets.finish(issue, old, PR),
         ):
-            github.prs[PR] = PullRequest(PR, "OPEN", False, None)
             with pytest.raises(ClaimLost):
                 act()
 
@@ -173,14 +173,108 @@ class TestRequeue:
         tickets.finish(issue, picked["token"], PR)
         assert queue.next(set())["result"] == "nothing"
 
+    def test_reply_during_the_work_restarts_after_a_silent_park(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub
+    ) -> None:
+        github.add(1)
+        issue, token = launch(queue, tickets)
+        tickets.park(issue, token, "A or B?")
+        github.say(issue, "checking")
+        issue, token = launch(queue, tickets)
+        github.say(issue, "B")
+        tickets.park(issue, token)
+        picked = queue.next(set())
+        assert tickets.start(issue, picked["token"])["replies"][0]["body"] == "B"
+
+    def test_changes_requested_during_the_work_restart(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub
+    ) -> None:
+        github.add(1)
+        issue, token = launch(queue, tickets)
+        asked = now()
+        github.prs[PR] = PullRequest(PR, "OPEN", False, asked)
+        tickets.finish(issue, token, PR)
+        assert queue.next(set())["issue"] == issue
+
+    def test_start_survives_a_failure_and_can_be_repeated(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub
+    ) -> None:
+        github.add(1)
+        issue = in_review(queue, tickets, github)
+        github.broken = True
+        started = tickets.start(issue)
+        assert started["warnings"]
+        github.broken = False
+        assert not tickets.start(issue, started["token"])["warnings"]
+        assert github.prs[PR].draft
+
+
+class TestRelease:
+    def test_refused_when_the_queue_would_pick_it_again(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub
+    ) -> None:
+        github.add(1)
+        issue, token = launch(queue, tickets)
+        with pytest.raises(Refused, match="park it"):
+            tickets.release(issue, token)
+        tickets.park(issue, token, "A or B?")
+        github.say(issue, "B")
+        issue, token = launch(queue, tickets)
+        with pytest.raises(Refused, match="park it"):
+            tickets.release(issue, token)
+
+    def test_silent_when_a_teammate_took_the_issue(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub, store: ClaimStore
+    ) -> None:
+        github.add(1)
+        issue, token = launch(queue, tickets)
+        github.add(1, assignees=frozenset({"teammate"}))
+        tickets.release(issue, token)
+        assert store.read(issue) is None
+        assert github.comments(issue) == []
+        assert queue.next(set())["result"] == "nothing"
+
+    def test_failed_launch_can_always_be_released(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub
+    ) -> None:
+        github.add(1)
+        picked = queue.next(set())
+        tickets.release(1, picked["token"])
+        assert queue.next(set())["issue"] == 1
+
 
 class TestNext:
+    def test_a_failed_refresh_does_not_open_a_second_thread(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip
+        github.add(1)
+        github.add(2)
+        issue, _ = launch(queue, tickets)
+
+        def unreachable(*_: object) -> None:
+            raise RuntimeError("push failed")
+
+        monkeypatch.setattr(queue.store, "update", unreachable)
+        assert queue.next({issue})["result"] == "busy"
+
+    def test_junk_claim_does_not_stop_the_queue(
+        self, queue: Queue, github: FakeGitHub, store: ClaimStore
+    ) -> None:
+        tree = store._git("hash-object", "-t", "tree", "-w", "/dev/null").stdout.strip()
+        junk = store._git("commit-tree", tree, "-m", "junk").stdout.strip()
+        store._push(1, None, junk)
+        github.add(1)
+        github.add(2)
+        assert queue.next(set())["issue"] == 2
+
     def test_skips_unworkable_and_picks_lowest(
         self, queue: Queue, github: FakeGitHub
     ) -> None:
         github.add(1, open_blockers=(9,))
         github.add(2, assignees=frozenset({"me"}))
         github.add(3, pull_requests=(PR,))
+        github.prs[PR] = PullRequest(PR, "OPEN", False, None)
         github.add(5)
         github.add(4)
         assert queue.next(set())["issue"] == 4
@@ -227,20 +321,83 @@ class TestNext:
 
 
 class TestLiveness:
-    def test_dead_thread_is_parked_on_the_second_check(
-        self, queue: Queue, tickets: Tickets, github: FakeGitHub, store: ClaimStore
-    ) -> None:
+    def test_silent_thread_is_parked_until_someone_replies(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub, store: ClaimStore,
+        age: Callable[..., None],
+    ) -> None:  # fmt: skip
         github.add(1)
         issue, token = launch(queue, tickets)
+        github.say(issue, "said while it was running")
+        age(issue, minutes=15)
         assert queue.next(set())["result"] == "busy"
+        tickets.handoff(issue, token, "progress")
+        age(issue, minutes=15)
+        assert queue.next(set())["result"] == "busy"
+        age(issue, minutes=15)
         assert queue.next(set())["result"] == "nothing"
         assert state(store, issue) is State.PARKED
         assert github.issue(issue).labels == {"needs-info"}
-        assert len(github.comments(issue)) == 1
+        assert len(github.comments(issue)) == 3
         with pytest.raises(ClaimLost):
             tickets.verify(issue, token)
         github.say(issue, "try again")
-        assert queue.next(set())["issue"] == issue
+        picked = queue.next(set())
+        replies = tickets.start(issue, picked["token"])["replies"]
+        assert [r["body"] for r in replies] == [
+            "said while it was running",
+            "try again",
+        ]
+
+    def test_failed_flag_is_retried_not_silent(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub, store: ClaimStore,
+        age: Callable[..., None],
+    ) -> None:  # fmt: skip
+        github.add(1)
+        issue, _ = launch(queue, tickets)
+        age(issue, hours=1)
+        github.broken = True
+        queue.next(set())
+        github.broken = False
+        assert state(store, issue) is State.RUNNING
+        age(issue, hours=3)
+        queue.next(set())
+        assert state(store, issue) is State.PARKED
+        assert len(github.comments(issue)) == 1
+
+    def test_worker_starting_during_the_check_keeps_its_claim(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub, store: ClaimStore,
+        age: Callable[..., None],
+    ) -> None:  # fmt: skip
+        github.add(1)
+        picked = queue.next(set())
+        age(1, hours=1)
+        before = store.read(1)
+        assert before
+        tickets.start(1, picked["token"])
+        with pytest.raises(ClaimConflict):
+            queue._give_up(1, before)
+        tickets.verify(1, picked["token"])
+
+    def test_a_finished_ticket_clears_failed_starts(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub
+    ) -> None:
+        github.add(1)
+        queue.local.failed_starts = 1
+        issue, token = launch(queue, tickets)
+        queue.local.threads[str(issue)] = "thread"
+        tickets.park(issue, token, "A or B?")
+        queue.next(set())
+        assert queue.local.failed_starts == 0
+
+    def test_a_deleted_issue_does_not_stop_the_queue(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub
+    ) -> None:
+        github.add(1)
+        issue, token = launch(queue, tickets)
+        tickets.park(issue, token, "A or B?")
+        del github.all_issues[1]
+        github.add(2)
+        assert queue.next(set())["issue"] == 2
 
     def test_running_thread_stays_fresh_for_other_launchers(
         self, make_queue: Callable[[], Queue], tickets: Tickets, github: FakeGitHub,

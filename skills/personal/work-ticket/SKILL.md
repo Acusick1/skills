@@ -24,6 +24,7 @@ Never comment that you are starting, still waiting, skipping or resuming. Keep l
 
 Run `ticket start <n>`, adding `--token <token>` or `--takeover` when given. Keep the `token` it prints; every later command needs it.
 
+- `warnings` lists GitHub changes that failed. Run `ticket start <n> --token <token>` once more, with `--takeover` if you used it. If the pull request still cannot become a draft, treat it as this ticket's own draft at the `issue-to-pr` gate. Park on any other warning that persists.
 - Exit 2 (refused): someone is working on it. Tell the user who, and stop.
 - Exit 3 (claim lost): the launcher gave the ticket to another thread. Stop.
 
@@ -40,7 +41,7 @@ Call the Skill tool with `issue-to-pr`, passing `<n> autonomous`, and follow it 
 - **`replies`** from `start` are people's answers to the open question. If they do not settle it, go straight to "Park" without a comment.
 - **`changes_requested`** means a reviewer sent the pull request back. Read its reviews and inline comments from people with access to the repo, and treat them as part of the spec.
 - **Handoff.** After each numbered step of `issue-to-pr`, each review round, and before any long wait, run `ticket handoff <n> --token <token> --body-file -` with the template below.
-- **Stops.** Where `issue-to-pr` stops, including when its gate refuses the issue, record it with "Park" in place of its comment and label swap.
+- **Stops.** Where `issue-to-pr` stops, record it with "Park" in place of its comment and label swap. If its gate refuses because the issue is closed, blocked, assigned to someone else or already has a pull request, try `ticket release <n> --token <token>` first, which needs no comment; park only if that is refused.
 
 If any `ticket` command exits 3, stop at once: push nothing more, and tell the user who holds the ticket.
 
@@ -71,7 +72,7 @@ Ask the same question in this conversation, so the user can answer in either pla
 
 ## When the user comes back
 
-If the user answers here, or asks for more work on a finished ticket, run `ticket start <n>` again (no token) before anything else, then continue from step 2. If it is refused, tell the user who has the ticket. Record the answer under **Decided** in the handoff, not as a comment.
+If the user answers here, or asks for more work on a finished ticket, run `ticket verify <n> --token <token>` with the token you last held. If it exits 3, run `ticket start <n>` for a new one. Then continue from step 2. If it is refused, tell the user who has the ticket. Record the answer under **Decided** in the handoff, not as a comment.
 
 ## Merge
 
