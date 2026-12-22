@@ -36,12 +36,12 @@ Done when you hold a token and no old worktree remains.
 
 ## 2. Work it
 
-Call the Skill tool with `issue-to-pr`, passing `<n> autonomous`, and follow it in this conversation, with these additions:
+Call the Skill tool with `issue-to-pr`, passing `<n>`, and follow it in this conversation, with these additions:
 
 - **`replies`** from `start` are people's answers to the open question. If they do not settle it, go straight to "Park" without a comment.
 - **`changes_requested`** means a reviewer sent the pull request back. Read its reviews and inline comments from people with access to the repo, and treat them as part of the spec.
 - **Handoff.** After each numbered step of `issue-to-pr`, each review round, and before any long wait, run `ticket handoff <n> --token <token> --body-file -` with the template below.
-- **Stops.** Where `issue-to-pr` stops, record it with "Park" in place of its comment and label swap. If its gate refuses because the issue is closed, blocked, assigned to someone else or already has a pull request, try `ticket release <n> --token <token>` first, which needs no comment; park only if that is refused.
+- **Decisions and stops.** Where `issue-to-pr` would ask the user and wait, or stops early, go to "Park". If its gate refuses because the issue is closed, blocked, assigned to someone else or already has a pull request, try `ticket release <n> --token <token>` first, which needs no comment; park only if that is refused.
 
 If any `ticket` command exits 3, stop at once: push nothing more, and tell the user who holds the ticket.
 
@@ -61,7 +61,7 @@ Update the handoff. If the PR is ready, run `ticket finish <n> --token <token> -
 
 ## Park
 
-Update the handoff first, then run `ticket park <n> --token <token>` with:
+Push your work and remove the worktree, so anyone can resume from the branch. Update the handoff, then run `ticket park <n> --token <token>` with:
 
 - `--body-file -` for the first question or reason: what is needed, the options, and your recommendation, answerable in one plain sentence;
 - nothing, when the question already on the issue still stands as written;
