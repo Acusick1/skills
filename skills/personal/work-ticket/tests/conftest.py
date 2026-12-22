@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+import subprocess
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+
+from claims import ClaimStore
+from github import AGENT_MARKER, Comment, Issue, PullRequest
+from ticket import LocalState, Queue, Tickets
+
+
+def git(*args: str, cwd: Path) -> None:
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+@dataclass
+class FakeGitHub:
+    login: str = "me"
+    labels: dict[str, str] = field(
+        default_factory=lambda: {
+            name: name for name in ("ready-for-agent", "needs-info", "needs-triage")
+        }
+    )
+    all_issues: dict[int, Issue] = field(default_factory=dict)
+    all_comments: dict[int, list[Comment]] = field(default_factory=dict)
+    prs: dict[str, PullRequest] = field(default_factory=dict)
+    edits: list[int] = field(default_factory=list)
+    main_red: bool = False
+    last_id: int = 0
+
+    def add(self, number: int, **changes: object) -> None:
+        issue = Issue(
+            number, f"Issue {number}", True, frozenset({"ready-for-agent"}),
+            frozenset(), "", (), (),
+        )  # fmt: skip
+        self.all_issues[number] = replace(issue, **changes)
+
+    def say(
+        self, issue: int, body: str, author: str = "dev", trusted: bool = True
+    ) -> int:
+        self.last_id += 1
+        comment = Comment(self.last_id, author, trusted, body)
+        self.all_comments.setdefault(issue, []).append(comment)
+        return self.last_id
+
+    def issue(self, number: int) -> Issue:
+        return self.all_issues[number]
+
+    def ready_issues(self) -> list[Issue]:
+        return [
+            i
+            for i in self.all_issues.values()
+            if i.open and "ready-for-agent" in i.labels
+        ]
+
+    def comments(self, issue: int) -> list[Comment]:
+        return list(self.all_comments.get(issue, []))
+
+    def post_comment(self, issue: int, body: str) -> int:
+        return self.say(issue, f"{AGENT_MARKER}\n{body}", self.login)
+
+    def edit_comment(self, comment: int, body: str) -> None:
+        self.edits.append(comment)
+
+    def set_labels(self, issue: Issue, add: str, remove: set[str]) -> None:
+        current = self.all_issues[issue.number]
+        self.all_issues[issue.number] = replace(
+            current, labels=(current.labels - remove) | {add}
+        )
+
+    def assign_only_me(self, issue: Issue) -> None:
+        self.all_issues[issue.number] = replace(
+            self.all_issues[issue.number], assignees=frozenset({self.login})
+        )
+
+    def pull_request(self, url: str) -> PullRequest:
+        return self.prs[url]
+
+    def convert_to_draft(self, url: str) -> None:
+        self.prs[url] = replace(self.prs[url], draft=True)
+
+    def default_branch_failing(self) -> bool:
+        return self.main_red
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> ClaimStore:
+    git("init", "-q", "--bare", "remote.git", cwd=tmp_path)
+    git("init", "-q", "clone", cwd=tmp_path)
+    git("remote", "add", "origin", str(tmp_path / "remote.git"), cwd=tmp_path / "clone")
+    return ClaimStore(tmp_path / "clone")
+
+
+@pytest.fixture
+def github() -> FakeGitHub:
+    return FakeGitHub()
+
+
+@pytest.fixture
+def tickets(store: ClaimStore, github: FakeGitHub) -> Tickets:
+    return Tickets(store, github)
+
+
+@pytest.fixture
+def make_queue(store: ClaimStore, github: FakeGitHub) -> Callable[[], Queue]:
+    return lambda: Queue(store, github, LocalState())
+
+
+@pytest.fixture
+def queue(make_queue: Callable[[], Queue]) -> Queue:
+    return make_queue()
+
+
+@pytest.fixture
+def age(store: ClaimStore) -> Callable[..., None]:
+    def _age(issue: int, **delta: float) -> None:
+        from datetime import timedelta
+
+        stored = store.read(issue)
+        assert stored
+        old = replace(stored.claim, at=stored.claim.at - timedelta(**delta))
+        store.write(issue, old, stored.sha)
+
+    return _age

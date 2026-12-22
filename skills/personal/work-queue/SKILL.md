@@ -1,59 +1,42 @@
 ---
 name: work-queue
-description: Work through a repo's ready-for-agent issues one after another via issue-to-pr, optionally merging each ready PR. Usage `/work-queue [merge] [issues=<n>,<n> | label=<label>]`.
+description: Set up or run the scheduled check that opens one thread per ready-for-agent issue. Usage `/work-queue [setup | check | resume | stop] [merge] [issues=<n>,<n> | label=<label>]`.
 disable-model-invocation: true
 ---
 
 # Work queue
 
-Drains a repo's `ready-for-agent` issues, one at a time, in this session's repo. Invoking it is the user's authorisation to run `issue-to-pr` on every issue it picks and, with `merge`, to merge what it marks ready. Without `merge`, merge nothing.
+Keeps one ticket thread active while the repo has work ready. A check runs every 15 minutes; when this launcher's last ticket is ready for review or parked, it reserves the next one and opens a thread that runs `work-ticket`. Several people can each run a launcher on the same repo: claims stop them taking the same ticket.
 
-Arguments:
+`setup` is the default. Setting up a launcher is the user's authorisation for every thread it opens and, with `merge`, for those threads to merge what they mark ready. Without `merge`, they stop at the pull request.
 
-- `merge`: merge PRs that `issue-to-pr` marks ready.
-- `issues=<n>,<n>`: consider only these issues.
-- `label=<label>`: consider only issues that also carry this label.
+`ticket` below means `python3 <work-ticket's directory>/scripts/ticket.py --repo <repo root>`. The `work-ticket` skill is installed beside this one.
 
-The triage labels and issue tracker are in `docs/agents/` on the default branch (`git show origin/<default>:docs/agents/triage-labels.md`; the local checkout may be on another branch). Use `triage-labels.md`'s names wherever this skill says `ready-for-agent` or `needs-info`, and `issue-tracker.md`'s definition of an open blocker. If the files are missing, stop and say the repo needs onboarding.
+## Launchers
 
-Keep a **tried** list for the whole run, with each issue's outcome, and a **skipped** list, rebuilt each pass.
+A launcher needs three things from its tool: a schedule, a way to open a thread with a prompt, and a way to tell whether a thread is running.
 
-## 1. Pick the next issue
+- **T3 Code**: follow [t3.md](./t3.md).
+- **Any other tool**: there is no launcher yet. Say so, and offer to run `check` by hand.
 
-Fetch `gh issue list --state open --label <ready-for-agent> [--label <label>] --limit 1000 --json number,blockedBy,body`, keep only `issues=` if given, and remove issues already tried. **Skip** any with an open blocker (a body-line blocker's state needs `gh issue view <m> --json state`), recording it on the skipped list with its open blockers. Skipped issues are not tried, so every pass checks them again: a merge can close their blockers. The `issue-to-pr` gate owns every other eligibility rule.
+## Setup
 
-Done when the lowest-numbered issue left is picked. If none is left, go to "Summary".
+1. Run `gh auth status` with a 20 second timeout. A hang means a locked keyring, which would block every check: have the user fix it before going on.
+2. Run `ticket threads --launcher <tool>`. An error about `triage-labels.md` means the repo needs onboarding: stop and say so.
+3. Create the schedule as the launcher's page says, and tell the user when it next runs and how to stop it.
 
-## 2. Work it
+## Check
 
-Dispatch a subagent whose instruction is: "Call the Skill tool with `issue-to-pr`, passing `<n> autonomous`." One subagent at a time. Add `<n>` to the tried list.
+One pass, whoever runs it:
 
-Wait for it to finish, then classify the outcome from the tracker:
+1. `ticket threads --launcher <tool>` lists the tickets this launcher is waiting on, with their thread ids. Look up each thread's status in the tool.
+2. `ticket next --launcher <tool> --running <issues whose thread is running>`, plus `--merge`, `--issues <n>,<n>` or `--label <label>` as configured.
+3. On `start`, open a thread titled `#<issue> <title>` with this prompt, then record it with `ticket launched <issue> --launcher <tool> --thread <id>`:
 
-- **ready**: a linked PR (`gh issue view <n> --json closedByPullRequestsReferences`, then `gh pr view <url> --json state,isDraft,headRefName`) on `issue-<n>-*` is open and not a draft.
-- **parked**: the issue carries `needs-info`. The latest issue comment holds the question or the reason it stopped.
-- **not taken**: the issue still carries `ready-for-agent` and has no ready PR: the `issue-to-pr` gate refused it, or the worker ended without handing over. Take the reason from the subagent's final message, since neither case leaves one on the tracker.
+   > Call the Skill tool with `work-ticket`, passing `<issue> token=<token>`.
 
-Done when the issue is classified into one outcome. Then go to step 3 for a **ready** PR with `merge`, otherwise back to step 1.
+   Append `merge` after the token when configured. If the thread cannot be opened, run `ticket release <issue> --token <token>` and report the error.
+4. On `busy` or `nothing`, do nothing.
+5. On `paused`, two threads in a row never started. Tell the user once; after they fix the cause, `ticket resume --launcher <tool>`.
 
-## 3. Merge (with `merge` only)
-
-If the PR's last commit lacks green CI (`gh pr checks <pr>`; a repo with no checks counts as green), record it as ready (unmerged). Otherwise:
-
-1. Merge it with an allowed method (`gh repo view --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed`), squash where several are allowed, passing `--match-head-commit <the sha whose CI you checked>`. Merge through branch protection only: if the merge is refused, record the PR as ready (unmerged) with the error and go back to step 1. Otherwise record **merged**.
-2. Wait for the post-merge workflow runs on the default branch: get the merge sha from `gh pr view <pr> --json mergeCommit`, poll `gh run list --commit <sha>` until runs appear (none within five minutes means the repo has no post-merge workflows), then `gh run watch <id> --exit-status` for each. List the runs once more after they finish, since some start late, and watch any new ones.
-3. If any run fails, record the failing run's link and go to "Summary".
-
-Done when the PR is merged and every post-merge run is green, or it is recorded as unmerged. Then go back to step 1.
-
-## Summary
-
-Report the tried issues in order, each with its outcome and link, then the skipped list:
-
-- merged (PR link)
-- ready, unmerged (PR link)
-- parked (link to the question or reason comment)
-- not taken (with the reason)
-- skipped (with its open blockers)
-
-Then state why the loop stopped: no issue left to pick, or the failing post-merge run's link.
+A check never comments on GitHub, messages a ticket's thread, or does a ticket's work. `next` parks a ticket whose thread stopped and says so on the issue.
