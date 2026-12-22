@@ -9,7 +9,7 @@ One conversation owns one issue. This skill holds the claim and keeps the handof
 
 Arguments: `<n> [token=<token>] [merge] [takeover]`. A launcher passes `token`. Use `takeover` only when the user asks for it.
 
-`ticket` below means `python3 <this skill's directory>/scripts/ticket.py --repo <repo root>`. If `gh` hangs, a locked keyring is the usual cause: stop and say so.
+`ticket` below means `python3 <this skill's directory>/scripts/ticket.py --repo <repo root>`. To shorten it, define a shell function (`ticket() { python3 ... "$@"; }`) in each command that uses it: zsh does not split a variable into words. If `gh` hangs, a locked keyring is the usual cause: stop and say so.
 
 ## Comments on the issue
 
