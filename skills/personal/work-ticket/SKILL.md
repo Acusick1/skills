@@ -73,7 +73,7 @@ Ask the same question in this conversation, so the user can answer in either pla
 
 ## When the user comes back
 
-If the user answers here, or asks for more work on a finished ticket, run `ticket verify <n> --token <token>` with the token you last held. If it exits 3, run `ticket start <n>` for a new one. Then continue from step 2. If it is refused, tell the user who has the ticket. Record the answer under **Decided** in the handoff, not as a comment.
+If the user answers here, or asks for more work on a finished ticket, run `ticket verify <n> --token <token>` with the token you last held, and act on any `replies` too. If it exits 3, run `ticket start <n>` for a new one. Then continue from step 2. If it is refused, tell the user who has the ticket. Record the answer under **Decided** in the handoff, not as a comment.
 
 ## Merge
 

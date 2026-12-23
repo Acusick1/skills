@@ -7,9 +7,10 @@ import pytest
 import schedule
 import tools
 import work_queue
-from claims import ClaimStore
+from claims import ClaimLost, ClaimStore
 from config import Busy, LocalState, Settings, Thread, local_state
 from fakes import FakeGitHub
+from ticket import Tickets
 from tools import Activity, MayHaveOpened
 
 NAME = "owner/repo"
@@ -128,6 +129,36 @@ class TestCheck:
         cli.output = RuntimeError("no running server")
         assert self.check(local, store, github) == "nothing to start"
         assert local.threads == {}
+
+
+class TestUnseenLaunch:
+    def test_a_thread_that_started_unseen_loses_the_ticket(
+        self, settings: Settings, store: ClaimStore, github: FakeGitHub,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip
+        tokens: list[str] = []
+
+        def slow(_: Settings, *command: str) -> str:
+            tokens.append(command[-1].split("token=")[1].split()[0])
+            Tickets(store, github).start(1, tokens[0])
+            raise MayHaveOpened("timed out")
+
+        github.add(1)
+        monkeypatch.setattr(tools, "run", slow)
+        local = LocalState(settings=settings)
+        with pytest.raises(MayHaveOpened):
+            work_queue.check(local, store, github)
+        with pytest.raises(ClaimLost):
+            Tickets(store, github).verify(1, tokens[0])
+        assert local.failed_starts == 1
+
+    @pytest.mark.parametrize("output", ["[]", "{}", '{"thread": {}}'])
+    def test_unexpected_output_is_an_ordinary_error(
+        self, settings: Settings, cli: FakeRun, output: str
+    ) -> None:
+        cli.output = output
+        with pytest.raises(RuntimeError):
+            tools.T3Code(settings).activity("mcp:1")
 
 
 class TestLocalState:

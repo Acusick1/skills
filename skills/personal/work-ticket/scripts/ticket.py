@@ -95,6 +95,7 @@ class Tickets:
             instance=base.instance if base and token else None,
             seen_comment=max((c.id for c in comments), default=0),
             restart_after=None,
+            told_comment=None,
             handled_review=pr.changes_requested_at if pr else None,
             previous=origin.to_dict() if origin else None,
         )
@@ -138,11 +139,14 @@ class Tickets:
         }
 
     def verify(self, issue: int, token: str) -> dict[str, Any]:
-        """Confirm the claim, and return what people said since the last look."""
-        since = self.store.held(issue, token).claim.seen_comment
+        """Confirm the claim, and return what people said since the last look.
+        They count as seen once the ticket is handed over, in case this thread
+        stops before acting on them."""
+        claim = self.store.held(issue, token).claim
+        since = told(claim)
         comments = self.github.comments(issue)
         latest = max((c.id for c in comments), default=since)
-        self.store.update(issue, token, lambda c: replace(c, seen_comment=latest))
+        self.store.update(issue, token, lambda c: replace(c, told_comment=latest))
         return {"replies": replies(comments, since)}
 
     def handoff(self, issue: int, token: str, body: str) -> None:
@@ -191,7 +195,7 @@ class Tickets:
             posted = (
                 c.id
                 for c in self.github.comments(issue)
-                if c.id > claim.seen_comment
+                if c.id > max(claim.seen_comment, claim.restart_after or 0)
                 and c.body.strip() == f"{AGENT_MARKER}\n{text}"
             )
             question = next(posted, None) or self.github.post_comment(issue, text)
@@ -202,6 +206,7 @@ class Tickets:
                 c,
                 state=State.PARKED,
                 instance=None,
+                seen_comment=told(c),
                 question_comment=question,
                 previous=None,
             ),
@@ -218,6 +223,7 @@ class Tickets:
                 c,
                 state=State.IN_REVIEW,
                 instance=None,
+                seen_comment=told(c),
                 pr=pr,
                 question_comment=None,
                 previous=None,
@@ -239,6 +245,10 @@ class Tickets:
             self.store.write(issue, Claim.from_dict(stored.claim.previous), stored.sha)
         else:
             self.store.delete(issue, stored.sha)
+
+
+def told(claim: Claim) -> int:
+    return max(claim.seen_comment, claim.told_comment or 0)
 
 
 def replies(comments: list[Comment], since: int) -> list[dict[str, str]]:

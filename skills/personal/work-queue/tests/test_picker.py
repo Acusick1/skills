@@ -452,7 +452,12 @@ class TestLiveness:
         thread = queue.local.threads[str(issue)] = Thread("t3", "x")
         queue.activity = unreachable
         age(issue, hours=3)
+        assert isinstance(queue.next(), Working)
         thread.quiet_since = (now() - timedelta(hours=1)).isoformat()
+        assert isinstance(queue.next(), Working)
+        queue.activity = lambda _: Activity.STOPPED
+        assert isinstance(queue.next(), Working)
+        queue.activity = unreachable
         assert isinstance(queue.next(), Working)
         thread.quiet_since = (now() - timedelta(hours=3)).isoformat()
         assert isinstance(queue.next(), Idle)
@@ -477,3 +482,27 @@ class TestLiveness:
         age(issue, hours=3)
         assert claimed(queue.next()).issue == issue
         assert len(github.comments(issue)) == 3
+
+    def test_a_thread_that_dies_passes_its_replies_on_every_time(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub,
+        age: Callable[..., None],
+    ) -> None:  # fmt: skip
+        github.add(1)
+        issue, token = launch(queue, tickets)
+        tickets.park(issue, token, "A or B?")
+        github.say(issue, "B")
+        issue, token = launch(queue, tickets)
+        github.say(issue, "and a test")
+        assert len(tickets.verify(issue, token)["replies"]) == 1
+        expected = ["B", "and a test"]
+        for attempt in range(2):
+            comments = len(github.comments(issue))
+            age(issue, hours=1)
+            assert isinstance(queue.next(), Idle)
+            assert len(github.comments(issue)) == comments + 1
+            assert isinstance(queue.next(), Idle)
+            github.say(issue, f"try again {attempt}")
+            expected.append(f"try again {attempt}")
+            picked = claimed(queue.next())
+            replies = tickets.start(issue, picked.token)["replies"]
+            assert [r["body"] for r in replies] == expected

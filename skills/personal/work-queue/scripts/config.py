@@ -30,7 +30,9 @@ class Settings:
 class Thread:
     tool: str
     id: str
+    merge: bool = False
     quiet_since: str | None = None
+    unseen: bool = False
 
 
 @dataclass

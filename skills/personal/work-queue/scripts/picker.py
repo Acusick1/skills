@@ -118,12 +118,12 @@ class Queue:
     def _alive(self, issue: int, claim: Claim, thread: Thread) -> bool:
         """Whether to keep waiting for a thread. Refreshes the claim of a working
         one, so that other queues leave it alone."""
-        limit = DEAD_AFTER
+        unseen = False
         try:
             activity = self.activity(thread)
         except RuntimeError as error:
             self.log.append(f"#{issue}: cannot see its thread: {error}")
-            limit = STALE_AFTER
+            unseen = True
         else:
             if activity is not Activity.STOPPED:
                 if activity is Activity.WAITING:
@@ -134,10 +134,10 @@ class Queue:
                 self.store.update(issue, claim.token, lambda c: c)
                 return True
         # Time the machine was asleep says nothing about the thread.
-        if thread.quiet_since is None or self._slept():
-            thread.quiet_since = now().isoformat()
+        if thread.quiet_since is None or thread.unseen != unseen or self._slept():
+            thread.quiet_since, thread.unseen = now().isoformat(), unseen
         quiet_since = max(datetime.fromisoformat(thread.quiet_since), claim.at)
-        return now() - quiet_since < limit
+        return now() - quiet_since < (STALE_AFTER if unseen else DEAD_AFTER)
 
     def _still_held(self, issue: int, stored: Stored) -> bool:
         claim = stored.claim
@@ -182,6 +182,7 @@ class Queue:
         if finished:
             self.store.delete(issue, stored.sha)
             return
+        origin = Claim.from_dict(claim.previous) if claim.previous else None
         # A fresh token first, so the silent thread cannot act on the ticket and
         # only one launcher comments.
         fenced = replace(
@@ -189,6 +190,9 @@ class Queue:
             token=new_token(),
             instance=None,
             at=now(),
+            # The next thread gets every reply this one was given.
+            seen_comment=origin.seen_comment if origin else claim.seen_comment,
+            told_comment=None,
             # Kept when an earlier attempt to park this failed partway, so that a
             # reply to its comment still counts.
             restart_after=claim.restart_after

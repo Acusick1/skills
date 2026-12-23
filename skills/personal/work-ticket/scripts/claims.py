@@ -63,6 +63,7 @@ class Claim:
     question_comment: int | None = None
     seen_comment: int = 0
     restart_after: int | None = None
+    told_comment: int | None = None
     handled_review: datetime | None = None
     pr: str | None = None
     previous: dict[str, Any] | None = None

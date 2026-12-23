@@ -64,6 +64,14 @@ def parsed(output: str) -> Any:
         raise MayHaveOpened(f"not JSON: {output.strip()[:200]}") from error
 
 
+def text_at(data: Any, *keys: str) -> str:
+    for key in keys:
+        data = data.get(key) if isinstance(data, dict) else None
+    if not isinstance(data, str) or not data:
+        raise MayHaveOpened(f"no {'.'.join(keys)} in the output")
+    return data
+
+
 @dataclass
 class T3Code:
     settings: Settings
@@ -76,10 +84,7 @@ class T3Code:
         if self.settings.model:
             command += ["--provider", self.settings.provider or "claudeAgent"]
             command += ["--model", self.settings.model]
-        thread = parsed(run(self.settings, *command)).get("threadId")
-        if not thread:
-            raise MayHaveOpened("t3 thread start printed no thread id")
-        return thread
+        return text_at(parsed(run(self.settings, *command)), "threadId")
 
     def activity(self, thread: str) -> Activity:
         try:
@@ -88,7 +93,7 @@ class T3Code:
             if "no longer available" in str(error):
                 return Activity.STOPPED
             raise
-        status = parsed(output)["thread"]["status"]
+        status = text_at(parsed(output), "thread", "status")
         if status == "waiting":
             return Activity.WAITING
         return Activity.ACTIVE if status in self.ACTIVE else Activity.STOPPED
@@ -120,6 +125,8 @@ class ClaudeCode:
         sessions: list[dict[str, Any]] = parsed(
             run(self.settings, "claude", "agents", "--json", "--all")
         )
+        if not isinstance(sessions, list):
+            raise RuntimeError("claude agents --json printed no list")  # noqa: TRY004
         state = next((s.get("state") for s in sessions if s.get("id") == thread), None)
         return self.ACTIVITY.get(state, Activity.STOPPED)
 

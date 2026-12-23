@@ -7,12 +7,13 @@ import argparse
 import os
 import subprocess
 import sys
+from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import schedule
 import shared  # noqa: F401
-from claims import ClaimStore, now
+from claims import ClaimConflict, ClaimLost, ClaimStore, now
 from config import Busy, LastCheck, LocalState, Settings, Thread, local_state
 from config import state_path as path_for
 from github import GitHub
@@ -65,9 +66,12 @@ def open_thread(
         # opening threads unseen must not be.
         if isinstance(error, MayHaveOpened):
             local.failed_starts += 1
-        tickets.release(ticket.issue, ticket.token)
+        # Whatever its state, so that a thread nobody can see loses the ticket.
+        with suppress(RuntimeError, ClaimConflict, ClaimLost):
+            held = tickets.store.held(ticket.issue, ticket.token)
+            tickets.restore(ticket.issue, held)
         raise
-    local.threads[str(ticket.issue)] = Thread(settings.tool, thread)
+    local.threads[str(ticket.issue)] = Thread(settings.tool, thread, settings.merge)
     return f"started #{ticket.issue}: {tool_for(settings).where(thread)}"
 
 
@@ -96,8 +100,12 @@ def start(args: argparse.Namespace, repo: Path, name: str) -> str:
     notes = []
     with local_state(path, wait=True) as local:
         schedule.install(name, str(repo), args.every, path.with_suffix(".log"))
-        if local.settings and local.settings.merge and not settings.merge:
-            notes = [f"#{n} was opened to merge, and still will" for n in local.threads]
+        if not settings.merge:
+            notes = [
+                f"#{n} was opened to merge, and still will"
+                for n, thread in local.threads.items()
+                if thread.merge
+            ]
         local.settings, local.failed_starts = settings, 0
         last = recorded_check(local, repo)
     merging = "merges" if settings.merge else "stops at the pull request"

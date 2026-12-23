@@ -60,7 +60,7 @@ class TestStart:
         assert tickets.verify(1, token)["replies"] == []
         github.say(1, "and add a test")
         replies = tickets.start(1, takeover=True)["replies"]
-        assert [r["body"] for r in replies] == ["and add a test"]
+        assert [r["body"] for r in replies] == ["use B instead", "and add a test"]
 
 
 class TestComments:
