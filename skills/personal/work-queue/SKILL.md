@@ -13,8 +13,10 @@ Starting a queue is the user's authorisation for every thread it opens and, with
 `work-queue` is on PATH once `scripts/link-skills.sh` has run; otherwise use `<this skill's directory>/scripts/work_queue.py`. `work-queue <command> --help` lists the options.
 
 - **`start`** (the default when no queue exists): needs `--tool`, the tool new threads open in: `t3` (T3 Code) or `claude` (Claude Code background sessions, listed by `claude agents`). Use the tool this session runs in unless the user names one. Pass `--merge`, `--issues` or `--label` only when the user asked for them. T3 Code also needs `--model` when the project has no default model.
+  In a terminal it then keeps printing progress; Ctrl-C ends the display, not the queue.
+- **`watch`**: the same progress display, for a queue already running. It does not return, so tell the user to run it in a terminal rather than running it here.
 - **`check`**: check now.
-- **`status`** (the default when a queue exists): settings, last check, why issues were skipped, and open threads.
+- **`status`** (the default when a queue exists): settings, last check, why issues were skipped, open threads, and recent events with their links.
 - **`stop`**: remove the schedule. Open threads carry on.
 
 For `claude`, pass `--permission-mode` with the mode the user wants for unattended work: without it, a thread stops at the first permission prompt. `status` says when a thread is waiting for the user.

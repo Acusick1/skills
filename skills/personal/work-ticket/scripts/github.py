@@ -118,11 +118,17 @@ class GitHub:
 
     @cached_property
     def _repo_info(self) -> dict[str, Any]:
-        return self._json("repo", "view", "--json", "nameWithOwner,defaultBranchRef")
+        return self._json(
+            "repo", "view", "--json", "nameWithOwner,url,defaultBranchRef"
+        )
 
     @property
     def name(self) -> str:
         return self._repo_info["nameWithOwner"]
+
+    @property
+    def url(self) -> str:
+        return self._repo_info["url"]
 
     @property
     def default_branch(self) -> str:

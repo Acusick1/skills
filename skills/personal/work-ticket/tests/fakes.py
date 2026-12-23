@@ -23,6 +23,7 @@ def git(*args: str, cwd: Path) -> None:
 @dataclass
 class FakeGitHub:
     login: str = "me"
+    url: str = "https://example.invalid"
     labels: dict[str, str] = field(
         default_factory=lambda: {
             name: name for name in ("ready-for-agent", "needs-info", "needs-triage")

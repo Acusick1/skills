@@ -62,6 +62,7 @@ class Queue:
     activity: Callable[[Thread], Activity]
     log: list[str] = field(default_factory=list)
     unstarted: set[int] = field(default_factory=set)
+    ended: dict[int, Claim | None] = field(default_factory=dict)
 
     def _mine(self, claim: Claim) -> bool:
         return claim.state in HELD and claim.instance == self.local.instance
@@ -76,7 +77,11 @@ class Queue:
         busy = [n for n, s in claims.items() if self._still_held(n, s)]
         mine = [n for n in busy if self._mine(claims[n].claim)]
         live = {str(n) for n in mine}
-        if self.local.threads.keys() - live - {str(n) for n in self.unstarted}:
+        gone = {int(n) for n in self.local.threads.keys() - live} - self.unstarted
+        for issue in sorted(gone):
+            stored = self.store.read(issue)
+            self.ended[issue] = stored.claim if stored else None
+        if gone:
             self.local.failed_starts = 0
         self.local.threads = {n: t for n, t in self.local.threads.items() if n in live}
         if mine:
@@ -207,7 +212,6 @@ class Queue:
             'Reply with anything, such as "try again", to restart it.',
             new=True,
         )
-        self.log.append(f"#{issue}: its thread stopped, parked")
 
     def _candidates(
         self,

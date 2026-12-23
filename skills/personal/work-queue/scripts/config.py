@@ -10,6 +10,11 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+import shared  # noqa: F401
+from claims import now
+
+EVENTS_KEPT = 200
+
 
 @dataclass
 class Settings:
@@ -43,6 +48,13 @@ class LastCheck:
 
 
 @dataclass
+class Event:
+    id: int
+    at: str
+    text: str
+
+
+@dataclass
 class LocalState:
     """The instance id is opaque because it is pushed with every claim."""
 
@@ -51,6 +63,13 @@ class LocalState:
     threads: dict[str, Thread] = field(default_factory=dict)
     failed_starts: int = 0
     last_check: LastCheck | None = None
+    scheduled: bool = False
+    events: list[Event] = field(default_factory=list)
+
+    def record(self, text: str) -> None:
+        last = self.events[-1].id if self.events else 0
+        event = Event(last + 1, now().isoformat(timespec="seconds"), text)
+        self.events = [*self.events, event][-EVENTS_KEPT:]
 
     @classmethod
     def from_json(cls, text: str) -> LocalState:
@@ -62,6 +81,8 @@ class LocalState:
             threads={n: Thread(**t) for n, t in data["threads"].items()},
             failed_starts=data["failed_starts"],
             last_check=LastCheck(**last) if last else None,
+            scheduled=data["scheduled"],
+            events=[Event(**e) for e in data["events"]],
         )
 
 

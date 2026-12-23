@@ -10,6 +10,7 @@ import work_queue
 from claims import ClaimLost, ClaimStore
 from config import Busy, LocalState, Settings, Thread, local_state
 from fakes import FakeGitHub
+from github import PullRequest
 from ticket import Tickets
 from tools import Activity, MayHaveOpened
 
@@ -103,7 +104,7 @@ class TestCheck:
     @pytest.mark.parametrize(
         ("error", "then"),
         [
-            (RuntimeError("no running server"), "started #1"),
+            (RuntimeError("no running server"), "#1 started"),
             (MayHaveOpened("timed out"), "paused"),
         ],
     )
@@ -129,6 +130,63 @@ class TestCheck:
         cli.output = RuntimeError("no running server")
         assert self.check(local, store, github) == "nothing to start"
         assert local.threads == {}
+
+
+class TestEvents:
+    def test_each_ticket_is_followed_from_start_to_outcome(
+        self, settings: Settings, cli: FakeRun, store: ClaimStore, github: FakeGitHub
+    ) -> None:
+        local, tickets = LocalState(settings=settings), Tickets(store, github)
+        cli.output = "backgrounded · 0a1b2c3d"
+
+        def check() -> list[str]:
+            seen = len(local.events)
+            local.last_check = work_queue.check(local, store, github)
+            return [e.text for e in local.events[seen:]]
+
+        def token(issue: int) -> str:
+            stored = store.read(issue)
+            assert stored
+            tickets.start(issue, stored.claim.token)
+            return stored.claim.token
+
+        assert check() == ["nothing to start"]
+        assert check() == []
+        for issue in (1, 2, 3):
+            github.add(issue)
+        assert check() == ["#1 started: Claude Code, `claude attach 0a1b2c3d`"]
+        tickets.park(1, token(1), "A or B?")
+        assert check() == [
+            "#1 needs an answer: https://example.invalid/issues/1#issuecomment-1",
+            "#2 started: Claude Code, `claude attach 0a1b2c3d`",
+        ]
+        github.prs["pr/2"] = PullRequest("pr/2", "OPEN", False, None)
+        tickets.finish(2, token(2), "pr/2")
+        assert check()[0] == "#2 PR ready: pr/2"
+        github.prs["pr/3"] = PullRequest("pr/3", "MERGED", False, None)
+        tickets.finish(3, token(3), "pr/3")
+        assert check() == ["#3 merged: pr/3", "nothing to start"]
+
+    def test_watch_shows_events_until_the_queue_stops(
+        self, settings: Settings, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    ) -> None:  # fmt: skip
+        path = tmp_path / "repo.json"
+        monkeypatch.setattr(work_queue, "path_for", lambda _: path)
+        with local_state(path) as local:
+            local.settings, local.scheduled = settings, True
+            local.record("old")
+            local.record("first")
+
+        def later(_: float) -> None:
+            with local_state(path) as local:
+                local.record("second")
+                local.scheduled = False
+
+        monkeypatch.setattr(work_queue.time, "sleep", later)
+        work_queue.watch(NAME, seen=1)
+        shown = [line.split("  ")[-1] for line in capsys.readouterr().out.splitlines()]
+        assert shown == ["first", "second", "this queue is stopped"]
 
 
 class TestUnseenLaunch:
