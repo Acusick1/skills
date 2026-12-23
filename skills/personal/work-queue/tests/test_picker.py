@@ -506,3 +506,39 @@ class TestLiveness:
             picked = claimed(queue.next())
             replies = tickets.start(issue, picked.token)["replies"]
             assert [r["body"] for r in replies] == expected
+
+    def test_a_park_that_fails_partway_is_retried_and_reported(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub, store: ClaimStore,
+        age: Callable[..., None],
+    ) -> None:  # fmt: skip
+        reported: list[State | None] = []
+        queue.report = lambda _, claim: reported.append(claim.state if claim else None)
+        github.add(1)
+        issue, _ = launch(queue, tickets)
+        queue.local.threads[str(issue)] = Thread(
+            "t3", "x", quiet_since=(now() - timedelta(hours=1)).isoformat()
+        )
+        age(issue, hours=1)
+        github.broken = True
+        assert isinstance(queue.next(), Working)
+        github.broken = False
+        assert isinstance(queue.next(), Working)
+        age(issue, minutes=21)
+        assert isinstance(queue.next(), Idle)
+        assert reported == [State.PARKED]
+        assert state(store, issue) is State.PARKED
+
+    def test_a_reply_given_to_a_takeover_that_dies_is_passed_on(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub,
+        age: Callable[..., None],
+    ) -> None:  # fmt: skip
+        github.add(1)
+        issue, _ = launch(queue, tickets)
+        github.say(issue, "use B")
+        assert len(tickets.start(issue, takeover=True)["replies"]) == 1
+        age(issue, hours=3)
+        assert isinstance(queue.next(), Idle)
+        github.say(issue, "try again")
+        picked = claimed(queue.next())
+        replies = tickets.start(issue, picked.token)["replies"]
+        assert [r["body"] for r in replies] == ["use B", "try again"]

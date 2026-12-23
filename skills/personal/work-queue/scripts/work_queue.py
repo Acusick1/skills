@@ -34,20 +34,20 @@ def use_environment(settings: Settings) -> None:
     os.environ.update(kept | {"PATH": settings.path, "LANG": "C.UTF-8"} | settings.env)
 
 
-def check(local: LocalState, store: ClaimStore, github: Tracker) -> LastCheck:
+def check(local: LocalState, store: ClaimStore, github: Tracker, log: list[str]) -> str:
     settings = local.settings
     if settings is None:
         raise RuntimeError("no queue here yet; run `work-queue start` first")
     queue = Queue(
-        store, github, local, lambda t: tool_for(settings, t.tool).activity(t.id)
+        store,
+        github,
+        local,
+        lambda t: tool_for(settings, t.tool).activity(t.id),
+        log,
+        report=lambda n, claim: local.record(ending(n, claim, github)),
     )
     only = set(settings.issues) if settings.issues else None
-    try:
-        outcome = queue.next(settings.merge, only, settings.label)
-    finally:
-        for issue, claim in queue.ended.items():
-            local.record(ending(issue, claim, github))
-    match outcome:
+    match queue.next(settings.merge, only, settings.label):
         case Start() as ticket:
             summary = open_thread(local, settings, Tickets(store, github), ticket)
         case Working(issues):
@@ -58,11 +58,7 @@ def check(local: LocalState, store: ClaimStore, github: Tracker) -> LastCheck:
         case _:
             summary = "nothing to start"
             record_change(local, summary)
-    before = local.last_check.log if local.last_check else []
-    for line in queue.log:
-        if line not in before:
-            local.record(line)
-    return LastCheck(now().isoformat(timespec="seconds"), summary, queue.log)
+    return summary
 
 
 def record_change(local: LocalState, summary: str) -> None:
@@ -79,10 +75,7 @@ def ending(issue: int, claim: Claim | None, github: Tracker) -> str:
     if claim.state is State.PARKED:
         link = f"{github.url}/issues/{issue}#issuecomment-{claim.question_comment}"
         return f"#{issue} needs an answer: {link}"
-    merged = False
-    if claim.pr:
-        with suppress(RuntimeError):
-            merged = github.pull_request(claim.pr).state == "MERGED"
+    merged = claim.pr and github.pull_request(claim.pr).state == "MERGED"
     return f"#{issue} {'merged' if merged else 'PR ready'}: {claim.pr}"
 
 
@@ -97,7 +90,7 @@ def open_thread(
             f"#{ticket.issue} {ticket.title}",
             f"Call the Skill tool with `work-ticket`, passing `{passing}`.",
         )
-    except RuntimeError as error:
+    except (RuntimeError, KeyboardInterrupt) as error:
         # A tool that is closed is retried at every check, but one that may be
         # opening threads unseen must not be.
         if isinstance(error, MayHaveOpened):
@@ -193,12 +186,19 @@ def overdue(local: LocalState) -> bool:
 
 def recorded_check(local: LocalState, repo: Path) -> LastCheck:
     """Any failure is recorded, since nobody watches a scheduled check."""
+    before = local.last_check.log if local.last_check else []
+    log: list[str] = []
     try:
-        last = check(local, ClaimStore(repo), GitHub(repo))
+        summary = check(local, ClaimStore(repo), GitHub(repo), log)
     except Exception as error:  # noqa: BLE001
-        at = now().isoformat(timespec="seconds")
-        last = LastCheck(at, f"failed: {error or type(error).__name__}", [])
-        record_change(local, last.summary)
+        summary = f"failed: {error or type(error).__name__}"
+        record_change(local, summary)
+        # A check cut short has not shown that the earlier reasons are gone.
+        log = list(dict.fromkeys([*before, *log]))
+    for line in log:
+        if line not in before:
+            local.record(line)
+    last = LastCheck(now().isoformat(timespec="seconds"), summary, log)
     local.last_check = last
     return last
 

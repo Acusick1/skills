@@ -7,8 +7,8 @@ import pytest
 import schedule
 import tools
 import work_queue
-from claims import ClaimLost, ClaimStore
-from config import Busy, LocalState, Settings, Thread, local_state
+from claims import ClaimLost, ClaimStore, now
+from config import Busy, LastCheck, LocalState, Settings, Thread, local_state
 from fakes import FakeGitHub
 from github import PullRequest
 from ticket import Tickets
@@ -84,7 +84,7 @@ class TestTools:
 
 class TestCheck:
     def check(self, local: LocalState, store: ClaimStore, github: FakeGitHub) -> str:
-        return work_queue.check(local, store, github).summary
+        return work_queue.check(local, store, github, [])
 
     def test_opens_a_thread_only_for_a_claimed_ticket(
         self, settings: Settings, cli: FakeRun, store: ClaimStore, github: FakeGitHub
@@ -141,7 +141,8 @@ class TestEvents:
 
         def check() -> list[str]:
             seen = len(local.events)
-            local.last_check = work_queue.check(local, store, github)
+            summary = work_queue.check(local, store, github, [])
+            local.last_check = LastCheck(now().isoformat(), summary, [])
             return [e.text for e in local.events[seen:]]
 
         def token(issue: int) -> str:
@@ -166,6 +167,52 @@ class TestEvents:
         github.prs["pr/3"] = PullRequest("pr/3", "MERGED", False, None)
         tickets.finish(3, token(3), "pr/3")
         assert check() == ["#3 merged: pr/3", "nothing to start"]
+
+    def test_an_outcome_is_reported_once_github_is_back(
+        self, settings: Settings, cli: FakeRun, store: ClaimStore, github: FakeGitHub,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip
+        github.add(1)
+        local, tickets = LocalState(settings=settings), Tickets(store, github)
+        cli.output = "backgrounded · 0a1b2c3d"
+        work_queue.check(local, store, github, [])
+        stored = store.read(1)
+        assert stored
+        tickets.start(1, stored.claim.token)
+        tickets.finish(1, stored.claim.token, self.merged(github))
+        with monkeypatch.context() as patch:
+            patch.setattr(github, "pull_request", self.unreachable)
+            with pytest.raises(RuntimeError):
+                work_queue.check(local, store, github, [])
+        for _ in range(2):
+            work_queue.check(local, store, github, [])
+        assert [e.text for e in local.events].count("#1 merged: pr/1") == 1
+
+    def merged(self, github: FakeGitHub) -> str:
+        github.prs["pr/1"] = PullRequest("pr/1", "MERGED", False, None)
+        return "pr/1"
+
+    def unreachable(self, _: str) -> PullRequest:
+        raise RuntimeError("GitHub is down")
+
+    def test_a_failed_check_neither_repeats_nor_loses_reasons(
+        self, settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        outcomes = iter([(["blocked"], None), ([], "down"), (["blocked", "new"], "down"),
+                         (["blocked", "new"], None)])  # fmt: skip
+
+        def check(_: object, __: object, ___: object, log: list[str]) -> str:
+            lines, error = next(outcomes)
+            log += lines
+            if error:
+                raise RuntimeError(error)
+            return "nothing to start"
+
+        monkeypatch.setattr(work_queue, "check", check)
+        local = LocalState(settings=settings)
+        for _ in range(4):
+            work_queue.recorded_check(local, tmp_path)
+        assert [e.text for e in local.events] == ["blocked", "failed: down", "new"]
 
     def test_watch_shows_events_until_the_queue_stops(
         self, settings: Settings, tmp_path: Path,
@@ -205,7 +252,7 @@ class TestUnseenLaunch:
         monkeypatch.setattr(tools, "run", slow)
         local = LocalState(settings=settings)
         with pytest.raises(MayHaveOpened):
-            work_queue.check(local, store, github)
+            work_queue.check(local, store, github, [])
         with pytest.raises(ClaimLost):
             Tickets(store, github).verify(1, tokens[0])
         assert local.failed_starts == 1

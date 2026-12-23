@@ -62,7 +62,8 @@ class Queue:
     activity: Callable[[Thread], Activity]
     log: list[str] = field(default_factory=list)
     unstarted: set[int] = field(default_factory=set)
-    ended: dict[int, Claim | None] = field(default_factory=dict)
+    flagged: set[int] = field(default_factory=set)
+    report: Callable[[int, Claim | None], None] = lambda *_: None
 
     def _mine(self, claim: Claim) -> bool:
         return claim.state in HELD and claim.instance == self.local.instance
@@ -77,13 +78,16 @@ class Queue:
         busy = [n for n, s in claims.items() if self._still_held(n, s)]
         mine = [n for n in busy if self._mine(claims[n].claim)]
         live = {str(n) for n in mine}
-        gone = {int(n) for n in self.local.threads.keys() - live} - self.unstarted
-        for issue in sorted(gone):
-            stored = self.store.read(issue)
-            self.ended[issue] = stored.claim if stored else None
+        for issue in self.unstarted:
+            self.local.threads.pop(str(issue), None)
+        gone = {int(n) for n in self.local.threads.keys() - live}
         if gone:
             self.local.failed_starts = 0
-        self.local.threads = {n: t for n, t in self.local.threads.items() if n in live}
+        # Forgotten only once reported, so a failure here is retried.
+        for issue in sorted(gone | self.flagged):
+            stored = self.store.read(issue)
+            self.report(issue, stored.claim if stored else None)
+            self.local.threads.pop(str(issue), None)
         if mine:
             return Working(mine)
         if self.local.failed_starts >= FAILED_STARTS_BEFORE_PAUSE:
@@ -154,6 +158,8 @@ class Queue:
                 if age < STALE_AFTER:
                     return True
                 self._give_up(issue, stored)
+                if claim.state is State.RUNNING:
+                    self.flagged.add(issue)
                 return False
             thread = self.local.threads.get(str(issue))
             limit = START_WITHIN if claim.state is State.RESERVED else DEAD_AFTER
@@ -187,16 +193,13 @@ class Queue:
         if finished:
             self.store.delete(issue, stored.sha)
             return
-        origin = Claim.from_dict(claim.previous) if claim.previous else None
         # A fresh token first, so the silent thread cannot act on the ticket and
         # only one launcher comments.
         fenced = replace(
             claim,
             token=new_token(),
-            instance=None,
             at=now(),
-            # The next thread gets every reply this one was given.
-            seen_comment=origin.seen_comment if origin else claim.seen_comment,
+            # So that the next thread gets every reply this one was given.
             told_comment=None,
             # Kept when an earlier attempt to park this failed partway, so that a
             # reply to its comment still counts.

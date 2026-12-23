@@ -1,6 +1,6 @@
 ---
 name: work-queue
-description: Keep one ticket thread active while a repo has ready-for-agent issues. Usage `/work-queue [start | check | status | stop] [merge] [issues=<n>,<n> | label=<label>]`.
+description: Keep one ticket thread active while a repo has ready-for-agent issues. Usage `/work-queue [start | watch | check | status | stop] [merge] [issues=<n>,<n> | label=<label>]`.
 disable-model-invocation: true
 ---
 

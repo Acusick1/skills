@@ -87,6 +87,14 @@ class Tickets:
         origin = base
         if base and base.state in HELD:
             origin = Claim.from_dict(base.previous) if base.previous else None
+        latest = max((c.id for c in comments), default=0)
+        # Comments made before the ticket was first taken are part of the issue,
+        # not replies.
+        since = latest
+        if origin:
+            since = origin.seen_comment
+        elif base and base.state is State.RUNNING:
+            since = base.seen_comment
         fresh = Claim(State.RUNNING, new_token(), self.github.login, now())
         claim = replace(
             base or fresh,
@@ -95,9 +103,9 @@ class Tickets:
             holder=self.github.login,
             at=now(),
             instance=base.instance if base and token else None,
-            seen_comment=max((c.id for c in comments), default=0),
+            seen_comment=since,
             restart_after=None,
-            told_comment=None,
+            told_comment=latest,
             handled_review=pr.changes_requested_at if pr else None,
             previous=origin.to_dict() if origin else None,
         )
@@ -126,9 +134,6 @@ class Tickets:
                 )
             )
             attempt(lambda: self.github.assign_only_me(details))
-        # Without earlier history, comments made before the ticket was first taken
-        # are part of the issue, not replies.
-        since = (origin or (base if takeover and base else claim)).seen_comment
         return {
             "token": claim.token,
             "title": details.title,
