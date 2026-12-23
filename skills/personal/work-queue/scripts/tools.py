@@ -6,11 +6,22 @@ import json
 import re
 import subprocess
 from dataclasses import dataclass
-from typing import Any, Protocol
+from enum import Enum, auto
+from typing import Any, ClassVar, Protocol
 
 from config import Settings
 
 TOOL_TIMEOUT_SECONDS = 90
+
+
+class Activity(Enum):
+    ACTIVE = auto()
+    WAITING = auto()
+    STOPPED = auto()
+
+
+class MayHaveOpened(RuntimeError):
+    """The tool gave no clear answer, so a conversation may exist."""
 
 
 class Tool(Protocol):
@@ -18,7 +29,7 @@ class Tool(Protocol):
         """Start a conversation and return its id."""
         ...
 
-    def is_running(self, thread: str) -> bool: ...
+    def activity(self, thread: str) -> Activity: ...
 
     def where(self, thread: str) -> str:
         """How a person opens the conversation."""
@@ -39,18 +50,25 @@ def run(settings: Settings, *command: str) -> str:
     except FileNotFoundError as error:
         raise RuntimeError(f"`{command[0]}` is not installed or not on PATH") from error
     except subprocess.TimeoutExpired as error:
-        raise RuntimeError(f"{' '.join(command[:3])} timed out") from error
+        raise MayHaveOpened(f"{' '.join(command[:3])} timed out") from error
     if result.returncode:
         detail = (result.stderr or result.stdout).strip()
         raise RuntimeError(f"{' '.join(command[:3])}: {detail}")
     return result.stdout
 
 
+def parsed(output: str) -> Any:
+    try:
+        return json.loads(output)
+    except ValueError as error:
+        raise MayHaveOpened(f"not JSON: {output.strip()[:200]}") from error
+
+
 @dataclass
 class T3Code:
     settings: Settings
 
-    RUNNING = frozenset({"preparing", "queued", "starting", "running", "waiting"})
+    ACTIVE = frozenset({"preparing", "queued", "starting", "running"})
 
     def open(self, title: str, prompt: str) -> str:
         command = ["t3", "thread", "start", self.settings.repo, prompt]
@@ -58,17 +76,22 @@ class T3Code:
         if self.settings.model:
             command += ["--provider", self.settings.provider or "claudeAgent"]
             command += ["--model", self.settings.model]
-        return json.loads(run(self.settings, *command))["threadId"]
+        thread = parsed(run(self.settings, *command)).get("threadId")
+        if not thread:
+            raise MayHaveOpened("t3 thread start printed no thread id")
+        return thread
 
-    def is_running(self, thread: str) -> bool:
+    def activity(self, thread: str) -> Activity:
         try:
             output = run(self.settings, "t3", "thread", "show", thread, "--json")
         except RuntimeError as error:
             if "no longer available" in str(error):
-                return False
+                return Activity.STOPPED
             raise
-        shown = json.loads(output)
-        return shown["thread"]["status"] in self.RUNNING
+        status = parsed(output)["thread"]["status"]
+        if status == "waiting":
+            return Activity.WAITING
+        return Activity.ACTIVE if status in self.ACTIVE else Activity.STOPPED
 
     def where(self, thread: str) -> str:
         return f"T3 Code, thread {thread}"
@@ -78,6 +101,7 @@ class T3Code:
 class ClaudeCode:
     settings: Settings
 
+    ACTIVITY: ClassVar = {"working": Activity.ACTIVE, "blocked": Activity.WAITING}
     STARTED = re.compile(r"backgrounded\W+([0-9a-f]{8})\b")
 
     def open(self, title: str, prompt: str) -> str:
@@ -89,14 +113,15 @@ class ClaudeCode:
         output = run(self.settings, *command, prompt)
         started = self.STARTED.search(output)
         if not started:
-            raise RuntimeError(f"claude --bg printed no session id: {output.strip()}")
+            raise MayHaveOpened(f"claude --bg printed no session id: {output.strip()}")
         return started[1]
 
-    def is_running(self, thread: str) -> bool:
-        sessions: list[dict[str, Any]] = json.loads(
+    def activity(self, thread: str) -> Activity:
+        sessions: list[dict[str, Any]] = parsed(
             run(self.settings, "claude", "agents", "--json", "--all")
         )
-        return any(s.get("id") == thread and s["state"] == "working" for s in sessions)
+        state = next((s.get("state") for s in sessions if s.get("id") == thread), None)
+        return self.ACTIVITY.get(state, Activity.STOPPED)
 
     def where(self, thread: str) -> str:
         return f"Claude Code, `claude attach {thread}`"

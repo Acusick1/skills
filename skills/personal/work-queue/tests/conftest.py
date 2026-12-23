@@ -17,13 +17,14 @@ from claims import ClaimStore
 from config import LocalState
 from fakes import FakeGitHub, age, github, store, tickets
 from picker import Queue
+from tools import Activity
 
 __all__ = ["age", "github", "store", "tickets"]
 
 
 @pytest.fixture
 def make_queue(store: ClaimStore, github: FakeGitHub) -> Callable[[], Queue]:
-    return lambda: Queue(store, github, LocalState())
+    return lambda: Queue(store, github, LocalState(), lambda _: Activity.STOPPED)
 
 
 @pytest.fixture

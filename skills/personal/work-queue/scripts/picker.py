@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
-from typing import Any
+from datetime import datetime, timedelta
 
 import shared  # noqa: F401
 from claims import (
@@ -19,15 +18,38 @@ from claims import (
     new_token,
     now,
 )
-from config import LocalState
+from config import LocalState, Thread
 from github import Issue, IssueGone
 from ticket import Tickets, Tracker, unavailable
+from tools import Activity
 
 STALE_AFTER = timedelta(hours=2)
 START_WITHIN = timedelta(minutes=30)
-# Longer than one check, so a thread that looks idle once is not declared dead.
+# Longer than one check, so a thread that looks stopped once is not given up on.
 DEAD_AFTER = timedelta(minutes=20)
 FAILED_STARTS_BEFORE_PAUSE = 2
+
+
+@dataclass
+class Start:
+    """A ticket this check claimed, which needs a thread."""
+
+    issue: int
+    title: str
+    token: str
+
+
+@dataclass
+class Working:
+    issues: list[int]
+
+
+class Idle:
+    """Nothing to start."""
+
+
+class Paused:
+    """Threads keep failing to start."""
 
 
 @dataclass
@@ -37,6 +59,7 @@ class Queue:
     store: ClaimStore
     github: Tracker
     local: LocalState
+    activity: Callable[[Thread], Activity]
     log: list[str] = field(default_factory=list)
     unstarted: set[int] = field(default_factory=set)
 
@@ -45,29 +68,28 @@ class Queue:
 
     def next(
         self,
-        running: set[int],
         merge: bool = False,
         issues: set[int] | None = None,
         label: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> Start | Working | Idle | Paused:
         claims = self.store.read_all()
-        busy = [n for n, s in claims.items() if self._still_held(n, s, running)]
+        busy = [n for n, s in claims.items() if self._still_held(n, s)]
         mine = [n for n in busy if self._mine(claims[n].claim)]
         live = {str(n) for n in mine}
         if self.local.threads.keys() - live - {str(n) for n in self.unstarted}:
             self.local.failed_starts = 0
         self.local.threads = {n: t for n, t in self.local.threads.items() if n in live}
         if mine:
-            return self._result("busy", issues=mine)
+            return Working(mine)
         if self.local.failed_starts >= FAILED_STARTS_BEFORE_PAUSE:
             self.log.append(
                 "the last threads never started; fix the cause, "
                 "then run `work-queue start` again"
             )
-            return self._result("paused")
+            return Paused()
         if merge and self.github.default_branch_failing():
             self.log.append("the default branch is failing")
-            return self._result("nothing")
+            return Idle()
         # Checking on threads may have released or parked some of these.
         claims = self.store.read_all()
         for issue, stored in self._candidates(claims, issues, label):
@@ -86,15 +108,38 @@ class Queue:
             except ClaimConflict:
                 self.log.append(f"#{issue.number}: another queue took it")
                 continue
-            return self._result(
-                "start", issue=issue.number, title=issue.title, token=claim.token
-            )
-        return self._result("nothing")
+            return Start(issue.number, issue.title, claim.token)
+        return Idle()
 
-    def _result(self, result: str, **details: object) -> dict[str, Any]:
-        return {"result": result, **details, "log": self.log}
+    def _slept(self) -> bool:
+        last = self.local.last_check
+        return last is not None and now() - datetime.fromisoformat(last.at) > DEAD_AFTER
 
-    def _still_held(self, issue: int, stored: Stored, running: set[int]) -> bool:
+    def _alive(self, issue: int, claim: Claim, thread: Thread) -> bool:
+        """Whether to keep waiting for a thread. Refreshes the claim of a working
+        one, so that other queues leave it alone."""
+        limit = DEAD_AFTER
+        try:
+            activity = self.activity(thread)
+        except RuntimeError as error:
+            self.log.append(f"#{issue}: cannot see its thread: {error}")
+            limit = STALE_AFTER
+        else:
+            if activity is not Activity.STOPPED:
+                if activity is Activity.WAITING:
+                    self.log.append(f"#{issue}: its thread is waiting for you")
+                if claim.state is State.RUNNING:
+                    self.local.failed_starts = 0
+                thread.quiet_since = None
+                self.store.update(issue, claim.token, lambda c: c)
+                return True
+        # Time the machine was asleep says nothing about the thread.
+        if thread.quiet_since is None or self._slept():
+            thread.quiet_since = now().isoformat()
+        quiet_since = max(datetime.fromisoformat(thread.quiet_since), claim.at)
+        return now() - quiet_since < limit
+
+    def _still_held(self, issue: int, stored: Stored) -> bool:
         claim = stored.claim
         if claim.state not in HELD:
             return False
@@ -105,12 +150,9 @@ class Queue:
                     return True
                 self._give_up(issue, stored)
                 return False
-            if issue in running:
-                if claim.state is State.RUNNING:
-                    self.local.failed_starts = 0
-                self.store.update(issue, claim.token, lambda c: c)
-                return True
-            if age < (START_WITHIN if claim.state is State.RESERVED else DEAD_AFTER):
+            thread = self.local.threads.get(str(issue))
+            limit = START_WITHIN if claim.state is State.RESERVED else DEAD_AFTER
+            if self._alive(issue, claim, thread) if thread else age < limit:
                 return True
             self._give_up(issue, stored)
             return False
@@ -147,14 +189,17 @@ class Queue:
             token=new_token(),
             instance=None,
             at=now(),
-            restart_after=max((c.id for c in self.github.comments(issue)), default=0),
+            # Kept when an earlier attempt to park this failed partway, so that a
+            # reply to its comment still counts.
+            restart_after=claim.restart_after
+            if claim.restart_after is not None
+            else max((c.id for c in self.github.comments(issue)), default=0),
         )
         self.store.write(issue, fenced, stored.sha)
         tickets.park(
             issue,
             fenced.token,
-            "The agent working on this stopped before finishing "
-            f"(last active {claim.at:%Y-%m-%d %H:%M} UTC). "
+            "The agent working on this stopped before finishing. "
             'Reply with anything, such as "try again", to restart it.',
             new=True,
         )
@@ -206,7 +251,8 @@ class Queue:
         claim = stored.claim
         if claim.state is State.PARKED:
             return self.github.labels["ready-for-agent"] in issue.labels or any(
-                c.from_person and c.id > max(claim.seen_comment, claim.restart_after)
+                c.from_person
+                and c.id > max(claim.seen_comment, claim.restart_after or 0)
                 for c in self.github.comments(issue.number)
             )
         if claim.pr is None:

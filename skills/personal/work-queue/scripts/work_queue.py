@@ -7,26 +7,24 @@ import argparse
 import os
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import schedule
 import shared  # noqa: F401
-from claims import ClaimLost, ClaimStore, now
+from claims import ClaimStore, now
 from config import Busy, LastCheck, LocalState, Settings, Thread, local_state
 from config import state_path as path_for
 from github import GitHub
-from picker import Queue
+from picker import Paused, Queue, Start, Working
 from ticket import Tickets, Tracker
-from tools import TOOLS, tool_for
+from tools import TOOLS, MayHaveOpened, tool_for
 
 
 def use_environment(settings: Settings) -> None:
     """Give a check the same environment from cron as from a terminal, so that
     what `start` tried is what the schedule gets."""
-    kept = {
-        k: os.environ[k] for k in ("HOME", "USER", "XDG_STATE_HOME") if k in os.environ
-    }
+    kept = {k: os.environ[k] for k in ("HOME", "USER") if k in os.environ}
     os.environ.clear()
     os.environ.update(kept | {"PATH": settings.path, "LANG": "C.UTF-8"} | settings.env)
 
@@ -35,40 +33,42 @@ def check(local: LocalState, store: ClaimStore, github: Tracker) -> LastCheck:
     settings = local.settings
     if settings is None:
         raise RuntimeError("no queue here yet; run `work-queue start` first")
-    running = {
-        int(issue)
-        for issue, thread in local.threads.items()
-        if tool_for(settings, thread.tool).is_running(thread.id)
-    }
-    queue = Queue(store, github, local)
+    queue = Queue(
+        store, github, local, lambda t: tool_for(settings, t.tool).activity(t.id)
+    )
     only = set(settings.issues) if settings.issues else None
-    picked = queue.next(running, settings.merge, only, settings.label)
-    summary = str(picked["result"])
-    if summary == "start":
-        summary = open_thread(local, settings, Tickets(store, github), picked)
-    elif summary == "busy":
-        summary = "working on " + ", ".join(f"#{n}" for n in picked["issues"])
-    elif summary == "nothing":
-        summary = "nothing to start"
-    return LastCheck(now().isoformat(timespec="seconds"), summary, picked["log"])
+    match queue.next(settings.merge, only, settings.label):
+        case Start() as ticket:
+            summary = open_thread(local, settings, Tickets(store, github), ticket)
+        case Working(issues):
+            summary = "working on " + ", ".join(f"#{n}" for n in issues)
+        case Paused():
+            summary = "paused"
+        case _:
+            summary = "nothing to start"
+    return LastCheck(now().isoformat(timespec="seconds"), summary, queue.log)
 
 
 def open_thread(
-    local: LocalState, settings: Settings, tickets: Tickets, picked: dict[str, object]
+    local: LocalState, settings: Settings, tickets: Tickets, ticket: Start
 ) -> str:
-    issue, token = int(str(picked["issue"])), str(picked["token"])
-    passing = f"{issue} token={token}" + (" merge" if settings.merge else "")
+    passing = f"{ticket.issue} token={ticket.token}"
+    if settings.merge:
+        passing += " merge"
     try:
         thread = tool_for(settings).open(
-            f"#{issue} {picked['title']}",
+            f"#{ticket.issue} {ticket.title}",
             f"Call the Skill tool with `work-ticket`, passing `{passing}`.",
         )
-    except RuntimeError:
-        local.failed_starts += 1
-        tickets.release(issue, token)
+    except RuntimeError as error:
+        # A tool that is closed is retried at every check, but one that may be
+        # opening threads unseen must not be.
+        if isinstance(error, MayHaveOpened):
+            local.failed_starts += 1
+        tickets.release(ticket.issue, ticket.token)
         raise
-    local.threads[str(issue)] = Thread(settings.tool, thread)
-    return f"started #{issue}: {tool_for(settings).where(thread)}"
+    local.threads[str(ticket.issue)] = Thread(settings.tool, thread)
+    return f"started #{ticket.issue}: {tool_for(settings).where(thread)}"
 
 
 def start(args: argparse.Namespace, repo: Path, name: str) -> str:
@@ -87,15 +87,37 @@ def start(args: argparse.Namespace, repo: Path, name: str) -> str:
     )
     use_environment(settings)
     path = path_for(name)
-    with local_state(path) as local:
-        github = GitHub(repo)
-        _ = github.labels, github.login
+    github = GitHub(repo)
+    if github.name.lower() != name.lower():
+        raise RuntimeError(
+            f"gh uses {github.name} but origin is {name}; run `gh repo set-default`"
+        )
+    _ = github.labels, github.login
+    notes = []
+    with local_state(path, wait=True) as local:
+        schedule.install(name, str(repo), args.every, path.with_suffix(".log"))
+        if local.settings and local.settings.merge and not settings.merge:
+            notes = [f"#{n} was opened to merge, and still will" for n in local.threads]
         local.settings, local.failed_starts = settings, 0
-        local.last_check = check(local, ClaimStore(repo), github)
-        summary = local.last_check.summary
-    schedule.install(name, str(repo), args.every, path.with_suffix(".log"))
+        last = recorded_check(local, repo)
     merging = "merges" if settings.merge else "stops at the pull request"
-    return f"{summary}\nchecking {name} every {args.every} minutes; {merging}"
+    scheduled = f"checking {name} every {args.every} minutes; {merging}"
+    return "\n".join([scheduled, *notes, described(last)])
+
+
+def recorded_check(local: LocalState, repo: Path) -> LastCheck:
+    """Any failure is recorded, since nobody watches a scheduled check."""
+    try:
+        last = check(local, ClaimStore(repo), GitHub(repo))
+    except Exception as error:  # noqa: BLE001
+        at = now().isoformat(timespec="seconds")
+        last = LastCheck(at, f"failed: {error or type(error).__name__}", [])
+    local.last_check = last
+    return last
+
+
+def described(last: LastCheck) -> str:
+    return "\n".join([f"{last.at} {last.summary}", *(f"  {line}" for line in last.log)])
 
 
 def run_check(repo: Path, name: str, quiet: bool) -> str:
@@ -104,21 +126,11 @@ def run_check(repo: Path, name: str, quiet: bool) -> str:
             raise RuntimeError("no queue here yet; run `work-queue start` first")
         use_environment(local.settings)
         before = local.last_check
-        try:
-            local.last_check = check(local, ClaimStore(repo), GitHub(repo))
-        except (RuntimeError, ClaimLost) as error:
-            failed = LastCheck(
-                now().isoformat(timespec="seconds"), f"failed: {error}", []
-            )
-            local.last_check = failed
-            if quiet and before and before.summary == failed.summary:
-                return ""
-            raise
-        last = local.last_check
+        last = recorded_check(local, repo)
     # The log records changes, not every idle check.
     if quiet and before and (before.summary, before.log) == (last.summary, last.log):
         return ""
-    return "\n".join([f"{last.at} {last.summary}", *(f"  {line}" for line in last.log)])
+    return described(last)
 
 
 def status(name: str) -> str:
@@ -138,6 +150,8 @@ def status(name: str) -> str:
     if last:
         at = datetime.fromisoformat(last.at).astimezone()
         lines.append(f"last check {at:%Y-%m-%d %H:%M}: {last.summary}")
+        if on and now() - at > 3 * timedelta(minutes=settings.every):
+            lines.append(f"  overdue: see {path.with_suffix('.log')}")
         lines += [f"  {line}" for line in last.log]
     lines += [
         f"#{issue}: {tool_for(settings, thread.tool).where(thread.id)}"
@@ -240,8 +254,8 @@ def main() -> int:
                 output = stop(name)
     except Busy as error:
         print(error, file=sys.stderr)
-        return 0
-    except (RuntimeError, ClaimLost, subprocess.CalledProcessError) as error:
+        return 0 if args.command == "check" and args.quiet else 1
+    except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
         print(f"{now():%Y-%m-%dT%H:%M:%SZ} error: {error}", file=sys.stderr)
         return 1
     if output:

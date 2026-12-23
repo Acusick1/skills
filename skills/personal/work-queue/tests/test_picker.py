@@ -6,20 +6,25 @@ from pathlib import Path
 
 import pytest
 from claims import ClaimConflict, ClaimLost, ClaimStore, State, now
-from config import Thread
+from config import LastCheck, Thread
 from fakes import FakeGitHub
 from github import PullRequest
-from picker import Queue
+from picker import Idle, Paused, Queue, Start, Working
 from ticket import Refused, Tickets
+from tools import Activity
 
 PR = "https://example.invalid/pr/1"
 
 
+def claimed(outcome: Start | Working | Idle | Paused) -> Start:
+    assert isinstance(outcome, Start), outcome
+    return outcome
+
+
 def launch(queue: Queue, tickets: Tickets) -> tuple[int, str]:
-    picked = queue.next(set())
-    assert picked["result"] == "start", picked
-    tickets.start(picked["issue"], picked["token"])
-    return picked["issue"], picked["token"]
+    picked = claimed(queue.next())
+    tickets.start(picked.issue, picked.token)
+    return picked.issue, picked.token
 
 
 def in_review(queue: Queue, tickets: Tickets, github: FakeGitHub) -> int:
@@ -94,21 +99,21 @@ class TestRequeue:
     @pytest.mark.parametrize(
         ("trusted", "body", "expected"),
         [
-            (True, "go with B", "start"),
-            (False, "go with B", "nothing"),
-            (True, "<!-- work-ticket:agent -->\nnote", "nothing"),
+            (True, "go with B", Start),
+            (False, "go with B", Idle),
+            (True, "<!-- work-ticket:agent -->\nnote", Idle),
         ],
     )
     def test_only_a_trusted_persons_reply_restarts(
         self, queue: Queue, tickets: Tickets, github: FakeGitHub,
-        trusted: bool, body: str, expected: str,
+        trusted: bool, body: str, expected: type,
     ) -> None:  # fmt: skip
         github.add(1)
         issue, token = launch(queue, tickets)
         tickets.park(issue, token, "A or B?")
-        assert queue.next(set())["result"] == "nothing"
+        assert isinstance(queue.next(), Idle)
         github.say(issue, body, trusted=trusted)
-        assert queue.next(set())["result"] == expected
+        assert isinstance(queue.next(), expected)
 
     def test_answered_ticket_goes_first_and_carries_the_reply(
         self, queue: Queue, tickets: Tickets, github: FakeGitHub
@@ -118,9 +123,9 @@ class TestRequeue:
         tickets.park(issue, token, "A or B?")
         github.add(2)
         github.say(5, "B")
-        picked = queue.next(set())
-        assert picked["issue"] == 5
-        started = tickets.start(5, picked["token"])
+        picked = claimed(queue.next())
+        assert picked.issue == 5
+        started = tickets.start(5, picked.token)
         assert started["replies"] == [{"author": "dev", "body": "B"}]
         assert github.issue(5).labels == {"ready-for-agent"}
 
@@ -129,14 +134,14 @@ class TestRequeue:
     ) -> None:
         github.add(1)
         issue = in_review(queue, tickets, github)
-        assert queue.next(set())["result"] == "nothing"
+        assert isinstance(queue.next(), Idle)
         github.prs[PR] = PullRequest(PR, "OPEN", False, now() + timedelta(seconds=1))
-        picked = queue.next(set())
-        assert tickets.start(issue, picked["token"])["changes_requested"]
+        picked = claimed(queue.next())
+        assert tickets.start(issue, picked.token)["changes_requested"]
         assert github.prs[PR].draft
         github.prs[PR] = PullRequest(PR, "OPEN", False, now() - timedelta(minutes=1))
-        tickets.finish(issue, picked["token"], PR)
-        assert queue.next(set())["result"] == "nothing"
+        tickets.finish(issue, picked.token, PR)
+        assert isinstance(queue.next(), Idle)
 
     def test_reply_during_the_work_restarts_after_a_silent_park(
         self, queue: Queue, tickets: Tickets, github: FakeGitHub
@@ -148,8 +153,8 @@ class TestRequeue:
         issue, token = launch(queue, tickets)
         github.say(issue, "B")
         tickets.park(issue, token)
-        picked = queue.next(set())
-        assert tickets.start(issue, picked["token"])["replies"][0]["body"] == "B"
+        picked = claimed(queue.next())
+        assert tickets.start(issue, picked.token)["replies"][0]["body"] == "B"
 
     def test_changes_requested_during_the_work_restart(
         self, queue: Queue, tickets: Tickets, github: FakeGitHub
@@ -159,7 +164,7 @@ class TestRequeue:
         asked = now()
         github.prs[PR] = PullRequest(PR, "OPEN", False, asked)
         tickets.finish(issue, token, PR)
-        assert queue.next(set())["issue"] == issue
+        assert claimed(queue.next()).issue == issue
 
     def test_start_survives_a_failure_and_can_be_repeated(
         self, queue: Queue, tickets: Tickets, github: FakeGitHub
@@ -197,15 +202,15 @@ class TestRelease:
         tickets.release(issue, token)
         assert store.read(issue) is None
         assert github.comments(issue) == []
-        assert queue.next(set())["result"] == "nothing"
+        assert isinstance(queue.next(), Idle)
 
     def test_failed_launch_can_always_be_released(
         self, queue: Queue, tickets: Tickets, github: FakeGitHub
     ) -> None:
         github.add(1)
-        picked = queue.next(set())
-        tickets.release(1, picked["token"])
-        assert queue.next(set())["issue"] == 1
+        picked = claimed(queue.next())
+        tickets.release(1, picked.token)
+        assert claimed(queue.next()).issue == 1
 
 
 class TestNext:
@@ -221,7 +226,9 @@ class TestNext:
             raise RuntimeError("push failed")
 
         monkeypatch.setattr(queue.store, "update", unreachable)
-        assert queue.next({issue})["result"] == "busy"
+        queue.local.threads[str(issue)] = Thread("t3", "x")
+        queue.activity = lambda _: Activity.ACTIVE
+        assert isinstance(queue.next(), Working)
 
     def test_junk_claim_does_not_stop_the_queue(
         self, queue: Queue, github: FakeGitHub, store: ClaimStore
@@ -231,7 +238,7 @@ class TestNext:
         store._push(1, None, junk)
         github.add(1)
         github.add(2)
-        assert queue.next(set())["issue"] == 2
+        assert claimed(queue.next()).issue == 2
 
     def test_skips_unworkable_and_picks_lowest(
         self, queue: Queue, github: FakeGitHub
@@ -242,12 +249,12 @@ class TestNext:
         github.prs[PR] = PullRequest(PR, "OPEN", False, None)
         github.add(5)
         github.add(4)
-        assert queue.next(set())["issue"] == 4
+        assert claimed(queue.next()).issue == 4
 
     def test_filters(self, queue: Queue, github: FakeGitHub) -> None:
         github.add(1)
         github.add(2)
-        assert queue.next(set(), issues={2})["issue"] == 2
+        assert claimed(queue.next(issues={2})).issue == 2
 
     def test_one_ticket_per_launcher_and_no_overlap_between_launchers(
         self, make_queue: Callable[[], Queue], github: FakeGitHub
@@ -255,9 +262,9 @@ class TestNext:
         github.add(1)
         github.add(2)
         first, second = make_queue(), make_queue()
-        assert first.next(set())["issue"] == 1
-        assert first.next(set())["result"] == "busy"
-        assert second.next(set())["issue"] == 2
+        assert claimed(first.next()).issue == 1
+        assert isinstance(first.next(), Working)
+        assert claimed(second.next()).issue == 2
 
     def test_manual_start_does_not_use_the_slot(
         self, queue: Queue, tickets: Tickets, github: FakeGitHub
@@ -265,15 +272,15 @@ class TestNext:
         github.add(1)
         github.add(2)
         tickets.start(1)
-        assert queue.next(set())["issue"] == 2
+        assert claimed(queue.next()).issue == 2
 
     def test_merge_waits_for_a_green_default_branch(
         self, queue: Queue, github: FakeGitHub
     ) -> None:
         github.add(1)
         github.main_red = True
-        assert queue.next(set(), merge=True)["result"] == "nothing"
-        assert queue.next(set())["result"] == "start"
+        assert isinstance(queue.next(merge=True), Idle)
+        assert isinstance(queue.next(), Start)
 
     def test_closed_issue_drops_its_record(
         self, queue: Queue, tickets: Tickets, github: FakeGitHub, store: ClaimStore
@@ -281,7 +288,7 @@ class TestNext:
         github.add(1)
         in_review(queue, tickets, github)
         github.add(1, open=False)
-        queue.next(set())
+        queue.next()
         assert store.read(1) is None
 
 
@@ -294,20 +301,20 @@ class TestLiveness:
         issue, token = launch(queue, tickets)
         github.say(issue, "said while it was running")
         age(issue, minutes=15)
-        assert queue.next(set())["result"] == "busy"
+        assert isinstance(queue.next(), Working)
         tickets.handoff(issue, token, "progress")
         age(issue, minutes=15)
-        assert queue.next(set())["result"] == "busy"
+        assert isinstance(queue.next(), Working)
         age(issue, minutes=15)
-        assert queue.next(set())["result"] == "nothing"
+        assert isinstance(queue.next(), Idle)
         assert state(store, issue) is State.PARKED
         assert github.issue(issue).labels == {"needs-info"}
         assert len(github.comments(issue)) == 3
         with pytest.raises(ClaimLost):
             tickets.verify(issue, token)
         github.say(issue, "try again")
-        picked = queue.next(set())
-        replies = tickets.start(issue, picked["token"])["replies"]
+        picked = claimed(queue.next())
+        replies = tickets.start(issue, picked.token)["replies"]
         assert [r["body"] for r in replies] == [
             "said while it was running",
             "try again",
@@ -321,11 +328,11 @@ class TestLiveness:
         issue, _ = launch(queue, tickets)
         age(issue, hours=1)
         github.broken = True
-        queue.next(set())
+        queue.next()
         github.broken = False
         assert state(store, issue) is State.RUNNING
         age(issue, hours=3)
-        queue.next(set())
+        queue.next()
         assert state(store, issue) is State.PARKED
         assert len(github.comments(issue)) == 1
 
@@ -334,14 +341,14 @@ class TestLiveness:
         age: Callable[..., None],
     ) -> None:  # fmt: skip
         github.add(1)
-        picked = queue.next(set())
+        picked = claimed(queue.next())
         age(1, hours=1)
         before = store.read(1)
         assert before
-        tickets.start(1, picked["token"])
+        tickets.start(1, picked.token)
         with pytest.raises(ClaimConflict):
             queue._give_up(1, before)
-        tickets.verify(1, picked["token"])
+        tickets.verify(1, picked.token)
 
     def test_a_finished_ticket_clears_failed_starts(
         self, queue: Queue, tickets: Tickets, github: FakeGitHub
@@ -351,7 +358,7 @@ class TestLiveness:
         issue, token = launch(queue, tickets)
         queue.local.threads[str(issue)] = Thread("t3", "thread")
         tickets.park(issue, token, "A or B?")
-        queue.next(set())
+        queue.next()
         assert queue.local.failed_starts == 0
 
     def test_a_deleted_issue_does_not_stop_the_queue(
@@ -362,18 +369,21 @@ class TestLiveness:
         tickets.park(issue, token, "A or B?")
         del github.all_issues[1]
         github.add(2)
-        assert queue.next(set())["issue"] == 2
+        assert claimed(queue.next()).issue == 2
 
-    def test_running_thread_stays_fresh_for_other_launchers(
+    @pytest.mark.parametrize("activity", [Activity.ACTIVE, Activity.WAITING])
+    def test_live_thread_stays_fresh_for_other_launchers(
         self, make_queue: Callable[[], Queue], tickets: Tickets, github: FakeGitHub,
-        age: Callable[..., None],
+        age: Callable[..., None], activity: Activity,
     ) -> None:  # fmt: skip
         github.add(1)
         mine, other = make_queue(), make_queue()
         issue, token = launch(mine, tickets)
         age(issue, hours=3)
-        assert mine.next({issue})["result"] == "busy"
-        other.next(set())
+        mine.local.threads[str(issue)] = Thread("t3", "x")
+        mine.activity = lambda _: activity
+        assert isinstance(mine.next(), Working)
+        other.next()
         tickets.verify(issue, token)
 
     def test_stale_ticket_of_another_launcher_is_parked(
@@ -383,7 +393,7 @@ class TestLiveness:
         github.add(1)
         issue, _ = launch(make_queue(), tickets)
         age(issue, hours=3)
-        make_queue().next(set())
+        make_queue().next()
         assert state(store, issue) is State.PARKED
 
     def test_threads_that_never_start_pause_without_comments(
@@ -391,9 +401,9 @@ class TestLiveness:
     ) -> None:
         github.add(1)
         for _ in range(2):
-            assert queue.next(set())["result"] == "start"
+            assert isinstance(queue.next(), Start)
             age(1, hours=1)
-        assert queue.next(set())["result"] == "paused"
+        assert isinstance(queue.next(), Paused)
         assert github.comments(1) == []
 
     def test_unstarted_answer_is_not_lost(
@@ -407,8 +417,63 @@ class TestLiveness:
         issue, token = launch(queue, tickets)
         tickets.park(issue, token, "A or B?")
         github.say(issue, "B")
-        assert queue.next(set())["result"] == "start"
+        assert isinstance(queue.next(), Start)
         age(issue, hours=1)
-        picked = queue.next(set())
-        assert picked["result"] == "start"
-        assert tickets.start(issue, picked["token"])["replies"]
+        picked = claimed(queue.next())
+        assert tickets.start(issue, picked.token)["replies"]
+
+    def test_a_thread_that_looks_stopped_gets_time_even_after_a_long_sleep(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub, store: ClaimStore,
+        age: Callable[..., None],
+    ) -> None:  # fmt: skip
+        github.add(1)
+        issue, _ = launch(queue, tickets)
+        thread = queue.local.threads[str(issue)] = Thread("t3", "x")
+        age(issue, hours=9)
+        assert isinstance(queue.next(), Working)
+        thread.quiet_since = (now() - timedelta(hours=9)).isoformat()
+        asleep = (now() - timedelta(hours=9)).isoformat()
+        queue.local.last_check = LastCheck(asleep, "", [])
+        assert isinstance(queue.next(), Working)
+        queue.local.last_check = LastCheck(now().isoformat(), "", [])
+        thread.quiet_since = (now() - timedelta(minutes=21)).isoformat()
+        assert isinstance(queue.next(), Idle)
+        assert state(store, issue) is State.PARKED
+
+    def test_a_thread_that_cannot_be_seen_is_given_up_after_two_hours(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub, store: ClaimStore,
+        age: Callable[..., None],
+    ) -> None:  # fmt: skip
+        def unreachable(_: Thread) -> Activity:
+            raise RuntimeError("T3 is closed")
+
+        github.add(1)
+        issue, _ = launch(queue, tickets)
+        thread = queue.local.threads[str(issue)] = Thread("t3", "x")
+        queue.activity = unreachable
+        age(issue, hours=3)
+        thread.quiet_since = (now() - timedelta(hours=1)).isoformat()
+        assert isinstance(queue.next(), Working)
+        thread.quiet_since = (now() - timedelta(hours=3)).isoformat()
+        assert isinstance(queue.next(), Idle)
+        assert state(store, issue) is State.PARKED
+
+    def test_failing_to_record_the_park_does_not_repeat_the_comment(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub, store: ClaimStore,
+        age: Callable[..., None], monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip
+        def unreachable(*_: object) -> None:
+            raise RuntimeError("push failed")
+
+        github.add(1)
+        issue, _ = launch(queue, tickets)
+        github.say(issue, "said while it was running")
+        with monkeypatch.context() as patch:
+            patch.setattr(queue.store, "update", unreachable)
+            for _ in range(2):
+                age(issue, hours=3)
+                queue.next()
+        github.say(issue, "try again")
+        age(issue, hours=3)
+        assert claimed(queue.next()).issue == issue
+        assert len(github.comments(issue)) == 3

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from claims import Claim, ClaimConflict, ClaimStore, State, new_token, now
+from claims import Claim, ClaimConflict, ClaimStore, State, Stored, new_token, now
 from fakes import FakeGitHub
 from ticket import Tickets
 
@@ -45,3 +46,48 @@ class TestStart:
         tickets.start(1)
         assert github.issue(1).labels == frozenset()
         assert github.issue(1).assignees == {"teammate"}
+
+    def test_replies_made_during_the_work_reach_the_thread(
+        self, tickets: Tickets, github: FakeGitHub
+    ) -> None:
+        github.add(1)
+        github.say(1, "part of the issue")
+        token = tickets.start(1)["token"]
+        github.say(1, "use B instead")
+        assert tickets.verify(1, token)["replies"] == [
+            {"author": "dev", "body": "use B instead"}
+        ]
+        assert tickets.verify(1, token)["replies"] == []
+        github.say(1, "and add a test")
+        replies = tickets.start(1, takeover=True)["replies"]
+        assert [r["body"] for r in replies] == ["and add a test"]
+
+
+class TestComments:
+    def test_nothing_is_posted_twice_when_recording_it_fails(
+        self, tickets: Tickets, github: FakeGitHub, store: ClaimStore,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip
+        github.add(1)
+        token = tickets.start(1)["token"]
+        real = store.update
+
+        def unrecorded(
+            issue: int, token: str, change: Callable[[Claim], Claim]
+        ) -> Stored:
+            held = store.held(issue, token)
+            if change(held.claim) != held.claim:
+                raise RuntimeError("push failed")
+            return real(issue, token, change)
+
+        for act in (
+            lambda: tickets.handoff(1, token, "progress"),
+            lambda: tickets.park(1, token, "A or B?"),
+        ):
+            before = len(github.comments(1))
+            with monkeypatch.context() as patch:
+                patch.setattr(store, "update", unrecorded)
+                with pytest.raises(RuntimeError):
+                    act()
+            act()
+            assert len(github.comments(1)) == before + 1

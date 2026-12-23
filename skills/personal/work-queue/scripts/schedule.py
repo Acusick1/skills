@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import fcntl
 import shlex
 import subprocess
 import sys
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
+
+from config import state_dir
 
 
 def marker(repo_name: str) -> str:
@@ -28,10 +33,22 @@ def entry(repo_name: str, repo: str, every: int, log: Path) -> str:
     return f"*/{every} * * * * {line} {marker(repo_name)}\n"
 
 
+@contextmanager
+def only_editor() -> Generator[None]:
+    """All repos share one crontab, and an edit rewrites the whole of it."""
+    state_dir().mkdir(parents=True, exist_ok=True)
+    with (state_dir() / "crontab.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def read() -> str:
-    result = subprocess.run(
-        ["crontab", "-l"], check=False, capture_output=True, text=True
-    )
+    try:
+        result = subprocess.run(
+            ["crontab", "-l"], check=False, capture_output=True, text=True
+        )
+    except FileNotFoundError as error:
+        raise RuntimeError("`crontab` is not installed") from error
     if result.returncode and "no crontab" not in result.stderr:
         raise RuntimeError(f"crontab -l: {result.stderr.strip()}")
     return result.stdout
@@ -42,11 +59,13 @@ def write(crontab: str) -> None:
 
 
 def install(repo_name: str, repo: str, every: int, log: Path) -> None:
-    write(without(read(), repo_name) + entry(repo_name, repo, every, log))
+    with only_editor():
+        write(without(read(), repo_name) + entry(repo_name, repo, every, log))
 
 
 def remove(repo_name: str) -> None:
-    write(without(read(), repo_name))
+    with only_editor():
+        write(without(read(), repo_name))
 
 
 def installed(repo_name: str) -> bool:

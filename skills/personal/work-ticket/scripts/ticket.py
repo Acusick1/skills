@@ -22,7 +22,7 @@ from claims import (
     new_token,
     now,
 )
-from github import Comment, GitHub, Issue, PullRequest
+from github import AGENT_MARKER, Comment, GitHub, Issue, PullRequest
 
 
 class Tracker(Protocol):
@@ -94,6 +94,7 @@ class Tickets:
             at=now(),
             instance=base.instance if base and token else None,
             seen_comment=max((c.id for c in comments), default=0),
+            restart_after=None,
             handled_review=pr.changes_requested_at if pr else None,
             previous=origin.to_dict() if origin else None,
         )
@@ -122,7 +123,9 @@ class Tickets:
                 )
             )
             attempt(lambda: self.github.assign_only_me(details))
-        since = (origin or claim).seen_comment
+        # Without earlier history, comments made before the ticket was first taken
+        # are part of the issue, not replies.
+        since = (origin or (base if takeover and base else claim)).seen_comment
         return {
             "token": claim.token,
             "title": details.title,
@@ -130,25 +133,37 @@ class Tickets:
             "question_comment": claim.question_comment,
             "pr": claim.pr,
             "changes_requested": bool(pr and pr.changes_requested_at),
-            "replies": [
-                {"author": c.author, "body": c.body}
-                for c in comments
-                if c.id > since and c.from_person
-            ],
+            "replies": replies(comments, since),
             "warnings": warnings,
         }
 
-    def verify(self, issue: int, token: str) -> None:
-        self.store.update(issue, token, lambda claim: claim)
+    def verify(self, issue: int, token: str) -> dict[str, Any]:
+        """Confirm the claim, and return what people said since the last look."""
+        since = self.store.held(issue, token).claim.seen_comment
+        comments = self.github.comments(issue)
+        latest = max((c.id for c in comments), default=since)
+        self.store.update(issue, token, lambda c: replace(c, seen_comment=latest))
+        return {"replies": replies(comments, since)}
 
     def handoff(self, issue: int, token: str, body: str) -> None:
         text = checked(body)
         claim = self.store.update(issue, token, lambda c: c).claim
         text = f"**Agent handoff** (held by {claim.holder})\n\n{text}"
-        if claim.handoff_comment:
-            self.github.edit_comment(claim.handoff_comment, text)
+        # Posting can succeed when recording it fails, so look before posting.
+        comment = claim.handoff_comment or next(
+            (
+                c.id
+                for c in self.github.comments(issue)
+                if c.body.startswith(f"{AGENT_MARKER}\n**Agent handoff**")
+            ),
+            None,
+        )
+        if comment:
+            self.github.edit_comment(comment, text)
+        else:
+            comment = self.github.post_comment(issue, text)
+        if comment == claim.handoff_comment:
             return
-        comment = self.github.post_comment(issue, text)
         self.store.update(issue, token, lambda c: replace(c, handoff_comment=comment))
 
     def park(
@@ -156,7 +171,8 @@ class Tickets:
     ) -> None:
         """Hand the ticket to a person. While a question is open, the default is
         to stay silent or edit it: only `new` posts a second comment."""
-        question = self.store.held(issue, token).claim.question_comment
+        claim = self.store.held(issue, token).claim
+        question = claim.question_comment
         if body is None and question is None:
             raise Refused("say what a person needs to answer")
         # The state changes last: a parked ticket still labelled ready counts as
@@ -172,7 +188,13 @@ class Tickets:
         if text and question and not new:
             self.github.edit_comment(question, text)
         elif text:
-            question = self.github.post_comment(issue, text)
+            posted = (
+                c.id
+                for c in self.github.comments(issue)
+                if c.id > claim.seen_comment
+                and c.body.strip() == f"{AGENT_MARKER}\n{text}"
+            )
+            question = next(posted, None) or self.github.post_comment(issue, text)
         self.store.update(
             issue,
             token,
@@ -217,6 +239,14 @@ class Tickets:
             self.store.write(issue, Claim.from_dict(stored.claim.previous), stored.sha)
         else:
             self.store.delete(issue, stored.sha)
+
+
+def replies(comments: list[Comment], since: int) -> list[dict[str, str]]:
+    return [
+        {"author": c.author, "body": c.body}
+        for c in comments
+        if c.id > since and c.from_person
+    ]
 
 
 def checked(body: str) -> str:
@@ -274,7 +304,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         case "start":
             return tickets.start(args.issue, args.token, args.takeover)
         case "verify":
-            tickets.verify(args.issue, args.token)
+            return tickets.verify(args.issue, args.token)
         case "handoff":
             tickets.handoff(args.issue, args.token, body_from(args.body_file) or "")
         case "park":

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import fcntl
 import json
-import os
 import secrets
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -31,6 +30,7 @@ class Settings:
 class Thread:
     tool: str
     id: str
+    quiet_since: str | None = None
 
 
 @dataclass
@@ -68,8 +68,8 @@ class Busy(Exception):
 
 
 def state_dir() -> Path:
-    root = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
-    return Path(root) / "work-queue"
+    # Not XDG_STATE_HOME: cron does not have it, so checks would look elsewhere.
+    return Path.home() / ".local" / "state" / "work-queue"
 
 
 def state_path(repo_name: str) -> Path:
@@ -77,11 +77,11 @@ def state_path(repo_name: str) -> Path:
 
 
 @contextmanager
-def local_state(path: Path) -> Generator[LocalState]:
+def local_state(path: Path, wait: bool = False) -> Generator[LocalState]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix(".lock").open("w") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         except BlockingIOError as error:
             raise Busy("a check is already running for this repo") from error
         state = (

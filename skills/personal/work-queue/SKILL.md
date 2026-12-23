@@ -17,8 +17,12 @@ Starting a queue is the user's authorisation for every thread it opens and, with
 - **`status`** (the default when a queue exists): settings, last check, why issues were skipped, and open threads.
 - **`stop`**: remove the schedule. Open threads carry on.
 
-Running `start` again replaces the settings, and clears a pause after two threads in a row failed to start.
+For `claude`, pass `--permission-mode` with the mode the user wants for unattended work: without it, a thread stops at the first permission prompt. `status` says when a thread is waiting for the user.
 
-If `start` reports that `gh` timed out, a locked keyring is the usual cause, and every scheduled check would hang the same way. Have the user unlock it, or agree to `--env DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent`, which makes `gh` use the token in its own config file. If it reports a missing `triage-labels.md`, the repo needs onboarding: stop and say so.
+Running `start` again replaces the settings for tickets not yet started, and clears the pause that follows two threads in a row failing to start.
+
+A finished ticket restarts when a reviewer requests changes. GitHub does not allow that on your own pull request, so ask for more work in the ticket's thread, or with `/work-ticket <n>`.
+
+If `start` reports that `gh` timed out, a locked keyring is the usual cause. Have the user unlock it, or agree to `--env DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent`, which makes `gh` use the token in its own config file. If it reports a missing `triage-labels.md`, the repo needs onboarding: stop and say so.
 
 Report the command's output, and do no ticket work in this conversation.

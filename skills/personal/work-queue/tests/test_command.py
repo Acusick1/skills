@@ -10,6 +10,7 @@ import work_queue
 from claims import ClaimStore
 from config import Busy, LocalState, Settings, Thread, local_state
 from fakes import FakeGitHub
+from tools import Activity, MayHaveOpened
 
 NAME = "owner/repo"
 
@@ -50,18 +51,18 @@ class TestTools:
             "--provider", "claudeAgent", "--model", "some-model",
         )  # fmt: skip
         cli.output = '{"thread": {"status": "running"}}'
-        assert t3.is_running("mcp:1")
+        assert t3.activity("mcp:1") is Activity.ACTIVE
         cli.output = '{"thread": {"status": "completed"}}'
-        assert not t3.is_running("mcp:1")
+        assert t3.activity("mcp:1") is Activity.STOPPED
 
     def test_a_deleted_t3_thread_is_not_running_but_an_outage_is_an_error(
         self, settings: Settings, cli: FakeRun
     ) -> None:
         cli.output = RuntimeError("Thread mcp:1 is no longer available.")
-        assert not tools.T3Code(settings).is_running("mcp:1")
+        assert tools.T3Code(settings).activity("mcp:1") is Activity.STOPPED
         cli.output = RuntimeError("connection refused")
         with pytest.raises(RuntimeError):
-            tools.T3Code(settings).is_running("mcp:1")
+            tools.T3Code(settings).activity("mcp:1")
 
     def test_claude(self, settings: Settings, cli: FakeRun) -> None:
         claude = tools.ClaudeCode(settings)
@@ -69,10 +70,11 @@ class TestTools:
         assert claude.open("title", "prompt") == "0a1b2c3d"
         cli.output = (
             '[{"pid": 1}, {"id": "0a1b2c3d", "state": "working"},'
-            ' {"id": "ffffffff", "state": "done"}]'
+            ' {"id": "ffffffff", "state": "done"}, {"id": "eeeeeeee", "state": "blocked"}]'
         )
-        assert claude.is_running("0a1b2c3d")
-        assert not claude.is_running("ffffffff")
+        assert claude.activity("0a1b2c3d") is Activity.ACTIVE
+        assert claude.activity("ffffffff") is Activity.STOPPED
+        assert claude.activity("eeeeeeee") is Activity.WAITING
         cli.output = "something else"
         with pytest.raises(RuntimeError, match="no session id"):
             claude.open("title", "prompt")
@@ -97,18 +99,35 @@ class TestCheck:
         cli.output = '[{"id": "0a1b2c3d", "state": "working"}]'
         assert self.check(local, store, github) == "working on #1"
 
-    def test_a_failed_launch_frees_the_ticket_and_two_pause(
-        self, settings: Settings, cli: FakeRun, store: ClaimStore, github: FakeGitHub
-    ) -> None:
+    @pytest.mark.parametrize(
+        ("error", "then"),
+        [
+            (RuntimeError("no running server"), "started #1"),
+            (MayHaveOpened("timed out"), "paused"),
+        ],
+    )
+    def test_a_closed_tool_is_retried_but_unseen_threads_pause(
+        self, settings: Settings, cli: FakeRun, store: ClaimStore, github: FakeGitHub,
+        error: RuntimeError, then: str,
+    ) -> None:  # fmt: skip
         github.add(1)
         local = LocalState(settings=settings)
-        cli.output = RuntimeError("not installed")
+        cli.output = error
         for _ in range(2):
             with pytest.raises(RuntimeError):
                 self.check(local, store, github)
             assert store.read(1) is None
-        assert self.check(local, store, github) == "paused"
+        cli.output = "backgrounded · 0a1b2c3d"
+        assert self.check(local, store, github).startswith(then)
         assert github.comments(1) == []
+
+    def test_a_finished_tickets_unreachable_tool_does_not_matter(
+        self, settings: Settings, cli: FakeRun, store: ClaimStore, github: FakeGitHub
+    ) -> None:
+        local = LocalState(settings=settings, threads={"1": Thread("t3", "mcp:1")})
+        cli.output = RuntimeError("no running server")
+        assert self.check(local, store, github) == "nothing to start"
+        assert local.threads == {}
 
 
 class TestLocalState:

@@ -25,7 +25,8 @@ Never comment that you are starting, still waiting, skipping or resuming. Keep l
 Run `ticket start <n>`, adding `--token <token>` or `--takeover` when given. Keep the `token` it prints; every later command needs it.
 
 - `warnings` lists GitHub changes that failed. Run `ticket start <n> --token <token>` once more, with `--takeover` if you used it. If the pull request still cannot become a draft, treat it as this ticket's own draft at the `issue-to-pr` gate. Park on any other warning that persists.
-- Exit 2 (refused): someone is working on it. Tell the user who, and stop.
+- Exit 1 (error): GitHub or git failed. Try once more, then tell the user and stop.
+- Exit 2 (refused): someone is working on it, or has just taken it. Tell the user what it printed, and stop.
 - Exit 3 (claim lost): the queue gave the ticket to another thread. Stop.
 
 If `git worktree list` shows a worktree for a branch `issue-<n>-*`, an earlier thread left it. Commit any uncommitted work there as `WIP: recovered from an earlier thread` and push it. If the push is rejected, push it to `recovered/issue-<n>` instead and name that branch in the handoff. Then remove the worktree.
@@ -57,7 +58,7 @@ If any `ticket` command exits 3, stop at once: push nothing more, and tell the u
 
 ## 3. Hand over
 
-Update the handoff. If the PR is ready, run `ticket finish <n> --token <token> --pr <url>` without `merge`, or go to "Merge" with it. Then tell the user the outcome and stop.
+Run `ticket verify <n> --token <token>`. Its `replies` are comments people made on the issue during the work: go back to step 2 with any that ask for something. Otherwise update the handoff. If the PR is ready, run `ticket finish <n> --token <token> --pr <url>` without `merge`, or go to "Merge" with it. Then tell the user the outcome and stop.
 
 ## Park
 
@@ -78,7 +79,7 @@ If the user answers here, or asks for more work on a finished ticket, run `ticke
 
 Only with `merge`, and only for a PR that `issue-to-pr` marked ready.
 
-1. Check that the last commit's CI is green (`gh pr checks <pr>`; a repo with no checks counts as green), then run `ticket verify <n> --token <token>`.
+1. Check that the last commit's CI is green (`gh pr checks <pr>`; a repo with no checks counts as green), then run `ticket verify <n> --token <token>` once more, and go back to step 2 if a reply asks for something.
 2. Merge with an allowed method (`gh repo view --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed`), squash where several are allowed, passing `--match-head-commit <the sha whose CI you checked>`. Never bypass branch protection: if the merge is refused, run `ticket finish`, report the error and stop.
 3. Watch the post-merge runs on the default branch: take the merge sha from `gh pr view <pr> --json mergeCommit`, poll `gh run list --commit <sha>` until runs appear (none within five minutes means there are none), then `gh run watch <id> --exit-status` for each. List the runs once more afterwards, since some start late.
 4. Run `ticket finish <n> --token <token> --pr <url>`. If a run failed, give the user its link and what broke. A queue that merges starts nothing new while the default branch is failing.
