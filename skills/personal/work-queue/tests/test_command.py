@@ -1,0 +1,161 @@
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+import schedule
+import tools
+import work_queue
+from claims import ClaimStore
+from config import Busy, LocalState, Settings, Thread, local_state
+from fakes import FakeGitHub
+
+NAME = "owner/repo"
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    return Settings(repo=str(tmp_path), tool="claude", path="/bin", merge=True)
+
+
+class FakeRun:
+    """Stands in for the tools' command lines."""
+
+    def __init__(self) -> None:
+        self.commands: list[tuple[str, ...]] = []
+        self.output: str | RuntimeError = ""
+
+    def __call__(self, _: Settings, *command: str) -> str:
+        self.commands.append(command)
+        if isinstance(self.output, RuntimeError):
+            raise self.output
+        return self.output
+
+
+@pytest.fixture
+def cli(monkeypatch: pytest.MonkeyPatch) -> FakeRun:
+    fake = FakeRun()
+    monkeypatch.setattr(tools, "run", fake)
+    return fake
+
+
+class TestTools:
+    def test_t3(self, settings: Settings, cli: FakeRun) -> None:
+        settings.model = "some-model"
+        t3 = tools.T3Code(settings)
+        cli.output = '{"threadId": "mcp:1"}'
+        assert t3.open("title", "prompt") == "mcp:1"
+        assert cli.commands[0][-4:] == (
+            "--provider", "claudeAgent", "--model", "some-model",
+        )  # fmt: skip
+        cli.output = '{"thread": {"status": "running"}}'
+        assert t3.is_running("mcp:1")
+        cli.output = '{"thread": {"status": "completed"}}'
+        assert not t3.is_running("mcp:1")
+
+    def test_a_deleted_t3_thread_is_not_running_but_an_outage_is_an_error(
+        self, settings: Settings, cli: FakeRun
+    ) -> None:
+        cli.output = RuntimeError("Thread mcp:1 is no longer available.")
+        assert not tools.T3Code(settings).is_running("mcp:1")
+        cli.output = RuntimeError("connection refused")
+        with pytest.raises(RuntimeError):
+            tools.T3Code(settings).is_running("mcp:1")
+
+    def test_claude(self, settings: Settings, cli: FakeRun) -> None:
+        claude = tools.ClaudeCode(settings)
+        cli.output = "backgrounded · 0a1b2c3d · title\n"
+        assert claude.open("title", "prompt") == "0a1b2c3d"
+        cli.output = (
+            '[{"pid": 1}, {"id": "0a1b2c3d", "state": "working"},'
+            ' {"id": "ffffffff", "state": "done"}]'
+        )
+        assert claude.is_running("0a1b2c3d")
+        assert not claude.is_running("ffffffff")
+        cli.output = "something else"
+        with pytest.raises(RuntimeError, match="no session id"):
+            claude.open("title", "prompt")
+
+
+class TestCheck:
+    def check(self, local: LocalState, store: ClaimStore, github: FakeGitHub) -> str:
+        return work_queue.check(local, store, github).summary
+
+    def test_opens_a_thread_only_for_a_claimed_ticket(
+        self, settings: Settings, cli: FakeRun, store: ClaimStore, github: FakeGitHub
+    ) -> None:
+        local = LocalState(settings=settings)
+        assert self.check(local, store, github) == "nothing to start"
+        assert cli.commands == []
+        github.add(1)
+        cli.output = "backgrounded · 0a1b2c3d"
+        assert "0a1b2c3d" in self.check(local, store, github)
+        stored = store.read(1)
+        assert stored
+        assert f"1 token={stored.claim.token} merge" in cli.commands[-1][-1]
+        cli.output = '[{"id": "0a1b2c3d", "state": "working"}]'
+        assert self.check(local, store, github) == "working on #1"
+
+    def test_a_failed_launch_frees_the_ticket_and_two_pause(
+        self, settings: Settings, cli: FakeRun, store: ClaimStore, github: FakeGitHub
+    ) -> None:
+        github.add(1)
+        local = LocalState(settings=settings)
+        cli.output = RuntimeError("not installed")
+        for _ in range(2):
+            with pytest.raises(RuntimeError):
+                self.check(local, store, github)
+            assert store.read(1) is None
+        assert self.check(local, store, github) == "paused"
+        assert github.comments(1) == []
+
+
+class TestLocalState:
+    def test_round_trip_and_one_command_at_a_time(
+        self, settings: Settings, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "state" / "repo.json"
+        with local_state(path) as local:
+            local.settings = settings
+            local.threads["1"] = Thread("t3", "mcp:1")
+            with pytest.raises(Busy), local_state(path):
+                pass
+        with local_state(path) as again:
+            assert again == local
+
+
+class TestSchedule:
+    def test_replaces_only_its_own_line(self) -> None:
+        other = "0 1 * * * backup\n" + schedule.entry(
+            "owner/repo-two", "/two", 5, Path("/log")
+        )
+        mine = schedule.entry(NAME, "/a b/50%", 5, Path("/log"))
+        assert mine.startswith("*/5 * * * * ")
+        assert r"'/a b/50\%'" in mine
+        assert schedule.without(other + mine, NAME) == other
+
+
+class TestRepo:
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "git@github.com:owner/repo.git",
+            "https://github.com/owner/repo",
+            "ssh://git@github.com/owner/repo.git",
+        ],
+    )
+    def test_name_and_root_are_the_same_from_a_worktree(
+        self, tmp_path: Path, url: str
+    ) -> None:
+        def git(*args: str) -> None:
+            subprocess.run(["git", "-C", str(tmp_path), *args], check=True)
+
+        git("init", "-q")
+        git("remote", "add", "origin", url)
+        git("-c", "user.name=a", "-c", "user.email=a@example.invalid",
+            "commit", "-q", "--allow-empty", "-m", "x")  # fmt: skip
+        git("worktree", "add", "-q", str(tmp_path / "tree"))
+        root = work_queue.repo_root(tmp_path / "tree")
+        assert root == tmp_path
+        assert work_queue.repo_name(root) == NAME

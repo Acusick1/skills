@@ -1,13 +1,13 @@
 ---
 name: work-ticket
-description: Own one GitHub issue in this conversation, from claiming it to a ready or merged pull request, keeping a handoff others can resume from. Use when a launcher or the user gives an issue to work as a ticket, to take over a ticket someone else started, or when a ticket this conversation parked or finished needs more work.
+description: Own one GitHub issue in this conversation, from claiming it to a ready or merged pull request, keeping a handoff others can resume from. Use when `work-queue` or the user gives an issue to work as a ticket, to take over a ticket someone else started, or when a ticket this conversation parked or finished needs more work.
 ---
 
 # Work ticket
 
 One conversation owns one issue. This skill holds the claim and keeps the handoff; `issue-to-pr` does the work.
 
-Arguments: `<n> [token=<token>] [merge] [takeover]`. A launcher passes `token`. Use `takeover` only when the user asks for it.
+Arguments: `<n> [token=<token>] [merge] [takeover]`. `work-queue` passes `token`. Use `takeover` only when the user asks for it.
 
 `ticket` below means `python3 <this skill's directory>/scripts/ticket.py --repo <repo root>`. To shorten it, define a shell function (`ticket() { python3 ... "$@"; }`) in each command that uses it: zsh does not split a variable into words. If `gh` hangs, a locked keyring is the usual cause: stop and say so.
 
@@ -26,7 +26,7 @@ Run `ticket start <n>`, adding `--token <token>` or `--takeover` when given. Kee
 
 - `warnings` lists GitHub changes that failed. Run `ticket start <n> --token <token>` once more, with `--takeover` if you used it. If the pull request still cannot become a draft, treat it as this ticket's own draft at the `issue-to-pr` gate. Park on any other warning that persists.
 - Exit 2 (refused): someone is working on it. Tell the user who, and stop.
-- Exit 3 (claim lost): the launcher gave the ticket to another thread. Stop.
+- Exit 3 (claim lost): the queue gave the ticket to another thread. Stop.
 
 If `git worktree list` shows a worktree for a branch `issue-<n>-*`, an earlier thread left it. Commit any uncommitted work there as `WIP: recovered from an earlier thread` and push it. If the push is rejected, push it to `recovered/issue-<n>` instead and name that branch in the handoff. Then remove the worktree.
 
@@ -81,4 +81,4 @@ Only with `merge`, and only for a PR that `issue-to-pr` marked ready.
 1. Check that the last commit's CI is green (`gh pr checks <pr>`; a repo with no checks counts as green), then run `ticket verify <n> --token <token>`.
 2. Merge with an allowed method (`gh repo view --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed`), squash where several are allowed, passing `--match-head-commit <the sha whose CI you checked>`. Never bypass branch protection: if the merge is refused, run `ticket finish`, report the error and stop.
 3. Watch the post-merge runs on the default branch: take the merge sha from `gh pr view <pr> --json mergeCommit`, poll `gh run list --commit <sha>` until runs appear (none within five minutes means there are none), then `gh run watch <id> --exit-status` for each. List the runs once more afterwards, since some start late.
-4. Run `ticket finish <n> --token <token> --pr <url>`. If a run failed, give the user its link and what broke. A launcher that merges starts nothing new while the default branch is failing.
+4. Run `ticket finish <n> --token <token> --pr <url>`. If a run failed, give the user its link and what broke. A queue that merges starts nothing new while the default branch is failing.

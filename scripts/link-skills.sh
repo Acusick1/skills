@@ -77,3 +77,8 @@ for DEST in "${DESTS[@]}"; do
     echo "linked $name -> $src ($DEST)"
   done
 done
+
+# Fork: the work-queue skill is also a command, run from a terminal and cron.
+mkdir -p "$HOME/.local/bin"
+ln -sfn "$REPO/skills/personal/work-queue/scripts/work_queue.py" "$HOME/.local/bin/work-queue"
+echo "linked work-queue command ($HOME/.local/bin)"

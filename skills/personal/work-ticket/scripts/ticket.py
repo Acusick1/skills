@@ -1,17 +1,13 @@
 #!/usr/bin/env python3
-"""Claim, hand over and queue GitHub issues, one conversation per issue."""
+"""Claim, hand over and finish one GitHub issue."""
 
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
-import os
 import sys
-from collections.abc import Callable, Generator, Iterator
-from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field, replace
-from datetime import timedelta
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -26,13 +22,7 @@ from claims import (
     new_token,
     now,
 )
-from github import Comment, GitHub, Issue, IssueGone, PullRequest
-
-STALE_AFTER = timedelta(hours=2)
-START_WITHIN = timedelta(minutes=30)
-# Longer than one check, so a thread that looks idle once is not declared dead.
-DEAD_AFTER = timedelta(minutes=20)
-FAILED_STARTS_BEFORE_PAUSE = 2
+from github import Comment, GitHub, Issue, PullRequest
 
 
 class Tracker(Protocol):
@@ -229,232 +219,6 @@ class Tickets:
             self.store.delete(issue, stored.sha)
 
 
-@dataclass
-class LocalState:
-    """What one launcher remembers between checks. The instance id is opaque
-    because it is pushed with every claim."""
-
-    instance: str = field(default_factory=new_token)
-    threads: dict[str, str] = field(default_factory=dict)
-    failed_starts: int = 0
-
-
-@contextmanager
-def local_state(path: Path) -> Generator[LocalState]:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+") as file:
-        fcntl.flock(file, fcntl.LOCK_EX)
-        file.seek(0)
-        text = file.read()
-        state = LocalState(**json.loads(text)) if text else LocalState()
-        try:
-            yield state
-        finally:
-            file.seek(0)
-            file.truncate()
-            json.dump(asdict(state), file, indent=2)
-
-
-@dataclass
-class Queue:
-    """One launcher's scheduled check."""
-
-    store: ClaimStore
-    github: Tracker
-    local: LocalState
-    log: list[str] = field(default_factory=list)
-    unstarted: set[int] = field(default_factory=set)
-
-    def threads(self) -> dict[str, str | None]:
-        _ = self.github.labels  # Setup relies on this to report a missing mapping.
-        return {
-            str(n): self.local.threads.get(str(n))
-            for n, stored in self.store.read_all().items()
-            if self._mine(stored.claim)
-        }
-
-    def _mine(self, claim: Claim) -> bool:
-        return claim.state in HELD and claim.instance == self.local.instance
-
-    def next(
-        self,
-        running: set[int],
-        merge: bool = False,
-        issues: set[int] | None = None,
-        label: str | None = None,
-    ) -> dict[str, Any]:
-        claims = self.store.read_all()
-        busy = [n for n, s in claims.items() if self._still_held(n, s, running)]
-        mine = [n for n in busy if self._mine(claims[n].claim)]
-        live = {str(n) for n in mine}
-        if self.local.threads.keys() - live - {str(n) for n in self.unstarted}:
-            self.local.failed_starts = 0
-        self.local.threads = {n: t for n, t in self.local.threads.items() if n in live}
-        if mine:
-            return self._result("busy", issues=mine)
-        if self.local.failed_starts >= FAILED_STARTS_BEFORE_PAUSE:
-            self.log.append(
-                "the last threads never started; fix the setup, then resume"
-            )
-            return self._result("paused")
-        if merge and self.github.default_branch_failing():
-            self.log.append("the default branch is failing")
-            return self._result("nothing")
-        # Checking on threads may have released or parked some of these.
-        claims = self.store.read_all()
-        for issue, stored in self._candidates(claims, issues, label):
-            fresh = Claim(State.RESERVED, new_token(), self.github.login, now())
-            claim = replace(
-                stored.claim if stored else fresh,
-                state=State.RESERVED,
-                token=fresh.token,
-                holder=fresh.holder,
-                at=fresh.at,
-                instance=self.local.instance,
-                previous=stored.claim.to_dict() if stored else None,
-            )
-            try:
-                self.store.write(issue.number, claim, stored.sha if stored else None)
-            except ClaimConflict:
-                self.log.append(f"#{issue.number}: another launcher took it")
-                continue
-            return self._result(
-                "start", issue=issue.number, title=issue.title, token=claim.token
-            )
-        return self._result("nothing")
-
-    def _result(self, result: str, **details: object) -> dict[str, Any]:
-        return {"result": result, **details, "log": self.log}
-
-    def _still_held(self, issue: int, stored: Stored, running: set[int]) -> bool:
-        claim = stored.claim
-        if claim.state not in HELD:
-            return False
-        age = now() - claim.at
-        try:
-            if not self._mine(claim):
-                if age < STALE_AFTER:
-                    return True
-                self._give_up(issue, stored)
-                return False
-            if issue in running:
-                if claim.state is State.RUNNING:
-                    self.local.failed_starts = 0
-                self.store.update(issue, claim.token, lambda c: c)
-                return True
-            if age < (START_WITHIN if claim.state is State.RESERVED else DEAD_AFTER):
-                return True
-            self._give_up(issue, stored)
-            return False
-        except (ClaimConflict, ClaimLost):
-            self.log.append(f"#{issue}: changed during the check")
-            return True
-        except RuntimeError as error:
-            # An unreachable ticket still counts as this launcher's, so that one
-            # failed call cannot start a second thread.
-            self.log.append(f"#{issue}: {error}")
-            return self._mine(claim)
-
-    def _give_up(self, issue: int, stored: Stored) -> None:
-        tickets = Tickets(self.store, self.github)
-        claim = stored.claim
-        if claim.state is State.RESERVED:
-            tickets.restore(issue, stored)
-            self.log.append(f"#{issue}: its thread never started")
-            if self._mine(claim):
-                self.unstarted.add(issue)
-                self.local.failed_starts += 1
-            return
-        try:
-            finished = not self.github.issue(issue).open
-        except IssueGone:
-            finished = True
-        if finished:
-            self.store.delete(issue, stored.sha)
-            return
-        # A fresh token first, so the silent thread cannot act on the ticket and
-        # only one launcher comments.
-        fenced = replace(
-            claim,
-            token=new_token(),
-            instance=None,
-            at=now(),
-            restart_after=max((c.id for c in self.github.comments(issue)), default=0),
-        )
-        self.store.write(issue, fenced, stored.sha)
-        tickets.park(
-            issue,
-            fenced.token,
-            "The agent working on this stopped before finishing "
-            f"(last active {claim.at:%Y-%m-%d %H:%M} UTC). "
-            'Reply with anything, such as "try again", to restart it.',
-            new=True,
-        )
-        self.log.append(f"#{issue}: its thread stopped, parked")
-
-    def _candidates(
-        self,
-        claims: dict[int, Stored],
-        only: set[int] | None,
-        label: str | None,
-    ) -> Iterator[tuple[Issue, Stored | None]]:
-        def wanted(issue: Issue) -> bool:
-            if only is not None and issue.number not in only:
-                return False
-            if label is not None and label not in issue.labels:
-                return False
-            if issue.open_blockers:
-                self.log.append(f"#{issue.number}: blocked by {issue.open_blockers}")
-                return False
-            return True
-
-        for number, stored in claims.items():
-            if stored.claim.state in HELD:
-                continue
-            try:
-                issue = self.github.issue(number)
-                if not issue.open:
-                    self.store.delete(number, stored.sha)
-                elif self._wants_agent(issue, stored) and wanted(issue):
-                    yield issue, stored
-            except IssueGone:
-                self.store.delete(number, stored.sha)
-            except (ClaimConflict, RuntimeError) as error:
-                self.log.append(f"#{number}: {error}")
-
-        for issue in sorted(self.github.ready_issues(), key=lambda i: i.number):
-            if issue.number in claims or not wanted(issue):
-                continue
-            try:
-                reason = unavailable(self.github, issue)
-            except RuntimeError as error:
-                reason = str(error)
-            if reason:
-                self.log.append(f"#{issue.number}: {reason}")
-            else:
-                yield issue, None
-
-    def _wants_agent(self, issue: Issue, stored: Stored) -> bool:
-        claim = stored.claim
-        if claim.state is State.PARKED:
-            return self.github.labels["ready-for-agent"] in issue.labels or any(
-                c.from_person and c.id > max(claim.seen_comment, claim.restart_after)
-                for c in self.github.comments(issue.number)
-            )
-        if claim.pr is None:
-            return False
-        pr = self.github.pull_request(claim.pr)
-        if pr.state == "MERGED":
-            # Reopened after the merge, so its history no longer applies.
-            self.store.delete(issue.number, stored.sha)
-            return False
-        if pr.state != "OPEN":
-            self.log.append(f"#{issue.number}: open, but its pull request is not")
-            return False
-        requested, handled = pr.changes_requested_at, claim.handled_review
-        return requested is not None and (handled is None or requested > handled)
-
-
 def checked(body: str) -> str:
     if str(Path.home()) in body:
         raise Refused("the comment contains a local path; remove it before posting")
@@ -469,10 +233,6 @@ def body_from(path: str | None) -> str | None:
     return sys.stdin.read() if path == "-" else Path(path).read_text()
 
 
-def numbers(text: str) -> set[int]:
-    return {int(part) for part in text.replace("#", "").split(",") if part.strip()}
-
-
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(description=__doc__)
     root.add_argument("--repo", type=Path, default=Path.cwd())
@@ -484,7 +244,7 @@ def parser() -> argparse.ArgumentParser:
         return command
 
     start = worker("start", "take the ticket and print what is known about it")
-    start.add_argument("--token", help="from the launcher, when it reserved the ticket")
+    start.add_argument("--token", help="from the queue, when it reserved the ticket")
     start.add_argument("--takeover", action="store_true")
     for name, summary in {
         "verify": "fail unless this thread still holds the ticket",
@@ -503,21 +263,6 @@ def parser() -> argparse.ArgumentParser:
         if name == "finish":
             command.add_argument("--pr", required=True)
 
-    def launcher(name: str, summary: str) -> argparse.ArgumentParser:
-        command = commands.add_parser(name, help=summary)
-        command.add_argument("--launcher", required=True, help="such as t3 or claude")
-        return command
-
-    launcher("threads", "list the threads this launcher is waiting on")
-    launcher("resume", "clear a pause after failed starts")
-    following = launcher("next", "check on threads and reserve the next ticket")
-    following.add_argument("--running", type=numbers, default=set())
-    following.add_argument("--merge", action="store_true")
-    following.add_argument("--issues", type=numbers)
-    following.add_argument("--label")
-    launched = launcher("launched", "record the thread opened for a ticket")
-    launched.add_argument("issue", type=int)
-    launched.add_argument("--thread", required=True)
     return root
 
 
@@ -538,22 +283,6 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             tickets.finish(args.issue, args.token, args.pr)
         case "release":
             tickets.release(args.issue, args.token)
-        case _:
-            root = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
-            name = f"{github.name.replace('/', '--')}--{args.launcher}.json"
-            with local_state(root / "work-queue" / name) as local:
-                queue = Queue(store, github, local)
-                match args.command:
-                    case "threads":
-                        return {"threads": queue.threads()}
-                    case "resume":
-                        local.failed_starts = 0
-                    case "launched":
-                        local.threads[str(args.issue)] = args.thread
-                    case "next":
-                        return queue.next(
-                            args.running, args.merge, args.issues, args.label
-                        )
     return {"result": "ok"}
 
 
