@@ -1,16 +1,24 @@
 from __future__ import annotations
 
 import subprocess
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
-import schedule
 import tools
 import work_queue
 from claims import ClaimLost, ClaimStore, now
-from config import Busy, LastCheck, LocalState, Settings, Thread, local_state
+from config import (
+    LastCheck,
+    LocalState,
+    Settings,
+    Thread,
+    local_state,
+    only_queue,
+    running,
+)
 from fakes import FakeGitHub
-from github import PullRequest
+from github import PullRequest, origin_name
 from ticket import Tickets
 from tools import Activity, MayHaveOpened
 
@@ -19,7 +27,7 @@ NAME = "owner/repo"
 
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
-    return Settings(repo=str(tmp_path), tool="claude", path="/bin", merge=True)
+    return Settings(repo=str(tmp_path), tool="claude", merge=True)
 
 
 class FakeRun:
@@ -221,19 +229,63 @@ class TestEvents:
         path = tmp_path / "repo.json"
         monkeypatch.setattr(work_queue, "path_for", lambda _: path)
         with local_state(path) as local:
-            local.settings, local.scheduled = settings, True
-            local.record("old")
+            local.settings = settings
             local.record("first")
+        on = iter([True, False])
+        monkeypatch.setattr(work_queue, "running", lambda _: next(on))
 
         def later(_: float) -> None:
             with local_state(path) as local:
                 local.record("second")
-                local.scheduled = False
 
         monkeypatch.setattr(work_queue.time, "sleep", later)
-        work_queue.watch(NAME, seen=1)
+        work_queue.watch(NAME)
         shown = [line.split("  ")[-1] for line in capsys.readouterr().out.splitlines()]
-        assert shown == ["first", "second", "this queue is stopped"]
+        assert shown == ["first", "second", "this queue is not running"]
+
+
+class TestQueueProcess:
+    @pytest.fixture
+    def path(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        path = tmp_path / "state" / "repo.json"
+        monkeypatch.setattr(work_queue, "path_for", lambda _: path)
+        return path
+
+    def test_checks_repeat_until_stop(
+        self, path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:  # fmt: skip
+        checks: list[int] = []
+
+        def check(local: LocalState, _: Path) -> LastCheck:
+            checks.append(1)
+            local.record(f"event {len(checks)}")
+            return LastCheck(now().isoformat(), "nothing to start", [])
+
+        def sleep(_: float) -> None:
+            if len(checks) == 3:
+                assert work_queue.stop(NAME).startswith("stopped")
+
+        monkeypatch.setattr(work_queue, "recorded_check", check)
+        monkeypatch.setattr(work_queue.time, "sleep", sleep)
+        with only_queue(path):
+            work_queue.keep_checking(path, tmp_path, timedelta(milliseconds=20))
+        shown = [line.split("  ")[-1] for line in capsys.readouterr().out.splitlines()]
+        assert shown == ["event 1", "event 2", "event 3"]
+
+    def test_one_queue_per_repo(self, path: Path) -> None:
+        assert not running(path)
+        with only_queue(path):
+            assert running(path)
+            with pytest.raises(RuntimeError, match="already running"), only_queue(path):
+                pass
+        assert not running(path)
+        assert work_queue.stop(NAME) == f"no queue is running for {NAME}"
+
+    @pytest.mark.parametrize("text", ["", ",", "#"])
+    def test_an_empty_issue_list_is_refused(self, text: str) -> None:
+        with pytest.raises(SystemExit):
+            work_queue.parser().parse_args(["start", "--tool", "t3", "--issues", text])
 
 
 class TestUnseenLaunch:
@@ -267,28 +319,13 @@ class TestUnseenLaunch:
 
 
 class TestLocalState:
-    def test_round_trip_and_one_command_at_a_time(
-        self, settings: Settings, tmp_path: Path
-    ) -> None:
+    def test_round_trip(self, settings: Settings, tmp_path: Path) -> None:
         path = tmp_path / "state" / "repo.json"
         with local_state(path) as local:
             local.settings = settings
             local.threads["1"] = Thread("t3", "mcp:1")
-            with pytest.raises(Busy), local_state(path):
-                pass
         with local_state(path) as again:
             assert again == local
-
-
-class TestSchedule:
-    def test_replaces_only_its_own_line(self) -> None:
-        other = "0 1 * * * backup\n" + schedule.entry(
-            "owner/repo-two", "/two", 5, Path("/log")
-        )
-        mine = schedule.entry(NAME, "/a b/50%", 5, Path("/log"))
-        assert mine.startswith("*/5 * * * * ")
-        assert r"'/a b/50\%'" in mine
-        assert schedule.without(other + mine, NAME) == other
 
 
 class TestRepo:
@@ -313,4 +350,20 @@ class TestRepo:
         git("worktree", "add", "-q", str(tmp_path / "tree"))
         root = work_queue.repo_root(tmp_path / "tree")
         assert root == tmp_path
-        assert work_queue.repo_name(root) == NAME
+        assert origin_name(root) == NAME
+
+    def test_a_submodule_is_its_own_repo(self, tmp_path: Path) -> None:
+        def git(*args: str) -> None:
+            identity = ("-c", "user.name=a", "-c", "user.email=a@example.invalid")
+            allow = ("-c", "protocol.file.allow=always")
+            subprocess.run(["git", *identity, *allow, *args], cwd=tmp_path, check=True)
+
+        for name in ("parent", "child"):
+            git("init", "-q", name)
+            git("-C", name, "commit", "-q", "--allow-empty", "-m", "x")
+        git("-C", "parent", "submodule", "add", "-q", str(tmp_path / "child"), "sub")
+        sub = tmp_path / "parent" / "sub"
+        git("-C", str(sub), "remote", "set-url", "origin", f"https://github.com/{NAME}")
+        root = work_queue.repo_root(sub)
+        assert root.samefile(sub)
+        assert origin_name(root) == NAME

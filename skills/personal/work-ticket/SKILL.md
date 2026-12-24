@@ -25,7 +25,7 @@ Never comment that you are starting, still waiting, skipping or resuming. Keep l
 Run `ticket start <n>`, adding `--token <token>` or `--takeover` when given. Keep the `token` it prints; every later command needs it.
 
 - `warnings` lists GitHub changes that failed. Run `ticket start <n> --token <token>` once more, with `--takeover` if you used it. If the pull request still cannot become a draft, treat it as this ticket's own draft at the `issue-to-pr` gate. Park on any other warning that persists.
-- Exit 1 (error): GitHub or git failed. Try once more, then tell the user and stop.
+- Exit 1 (error): GitHub or git failed. Try once more, then tell the user and stop. If it says `gh` uses another repo than origin, do not retry: give the user the `gh repo set-default` command it printed.
 - Exit 2 (refused): someone is working on it, or has just taken it. Tell the user what it printed, and stop.
 - Exit 3 (claim lost): the queue gave the ticket to another thread. Stop.
 
@@ -65,7 +65,7 @@ Run `ticket verify <n> --token <token>`. Its `replies` are comments people made 
 Push your work and remove the worktree, so anyone can resume from the branch. Update the handoff, then run `ticket park <n> --token <token>` with:
 
 - `--body-file -` for the first question or reason: what is needed, the options, and your recommendation, answerable in one plain sentence;
-- nothing, when the question already on the issue still stands as written;
+- nothing, when the question already on the issue still stands as written (refused if someone deleted it: ask it again with `--body-file -`);
 - `--body-file -` again when a reply settled part of it, which edits that question in place;
 - `--new --body-file -` only for a different question.
 

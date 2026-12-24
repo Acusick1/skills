@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 
 from claims import ClaimStore
-from github import AGENT_MARKER, Comment, Issue, IssueGone, PullRequest
+from github import AGENT_MARKER, Comment, CommentGone, Issue, IssueGone, PullRequest
 from ticket import Tickets
 
 
@@ -73,6 +73,8 @@ class FakeGitHub:
         return self.say(issue, f"{AGENT_MARKER}\n{body}", self.login)
 
     def edit_comment(self, comment: int, body: str) -> None:
+        if all(c.id != comment for found in self.all_comments.values() for c in found):
+            raise CommentGone("HTTP 404")
         self.edits.append(comment)
 
     def set_labels(self, issue: Issue, add: str, remove: set[str]) -> None:

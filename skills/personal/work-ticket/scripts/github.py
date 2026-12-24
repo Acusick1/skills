@@ -24,6 +24,10 @@ class IssueGone(RuntimeError):
     """The issue was deleted, moved or never existed."""
 
 
+class CommentGone(RuntimeError):
+    """Someone deleted the comment."""
+
+
 @dataclass(frozen=True)
 class Comment:
     id: int
@@ -78,6 +82,19 @@ def named_blockers(body: str) -> set[int]:
     return found
 
 
+def origin_name(repo: Path) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(repo), "remote", "get-url", "origin"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        raise RuntimeError(f"git remote: {result.stderr.strip()}")
+    url = result.stdout.strip().removesuffix(".git")
+    return "/".join(url.replace(":", "/").split("/")[-2:])
+
+
 ISSUE_FIELDS = (
     "number,title,state,labels,assignees,body,blockedBy,closedByPullRequestsReferences"
 )
@@ -104,7 +121,8 @@ class GitHub:
             ) from error
         if result.returncode:
             message = f"gh {' '.join(args[:3])}: {result.stderr.strip()}"
-            if args[0] == "issue" and "Could not resolve" in message:
+            # "Could not resolve to a Repository" means lost access, not a lost issue.
+            if args[0] == "issue" and "Could not resolve to an issue" in message:
                 raise IssueGone(message)
             raise RuntimeError(message)
         return result.stdout
@@ -125,6 +143,15 @@ class GitHub:
     @property
     def name(self) -> str:
         return self._repo_info["nameWithOwner"]
+
+    def require_origin(self) -> None:
+        """Claims go to origin, but in a fork `gh` can choose the upstream repo."""
+        origin = origin_name(self.repo)
+        if self.name.lower() != origin.lower():
+            raise RuntimeError(
+                f"gh uses {self.name} but origin is {origin}; "
+                f"run `gh repo set-default {origin}`"
+            )
 
     @property
     def url(self) -> str:
@@ -218,7 +245,12 @@ class GitHub:
     def edit_comment(self, comment: int, body: str) -> None:
         path = f"repos/{self.name}/issues/comments/{comment}"
         payload = json.dumps({"body": f"{AGENT_MARKER}\n{body}"})
-        self._run("api", "--method", "PATCH", path, "--input", "-", stdin=payload)
+        try:
+            self._run("api", "--method", "PATCH", path, "--input", "-", stdin=payload)
+        except RuntimeError as error:
+            if "HTTP 404" in str(error):
+                raise CommentGone(str(error)) from error
+            raise
 
     def set_labels(self, issue: Issue, add: str, remove: set[str]) -> None:
         """`add` and `remove` are canonical names."""

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import argparse
-import os
+import signal
 import subprocess
 import sys
 import time
@@ -12,26 +12,26 @@ from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import schedule
 import shared  # noqa: F401
 from claims import HELD, Claim, ClaimConflict, ClaimLost, ClaimStore, State, now
-from config import Busy, Event, LastCheck, LocalState, Settings, Thread, local_state
+from config import (
+    Event,
+    LastCheck,
+    LocalState,
+    Settings,
+    Thread,
+    local_state,
+    only_queue,
+    running,
+)
 from config import state_path as path_for
-from github import GitHub
+from github import GitHub, origin_name
 from picker import Paused, Queue, Start, Working
 from ticket import Tickets, Tracker
 from tools import TOOLS, MayHaveOpened, tool_for
 
 RECENT = 10
 POLL_SECONDS = 1
-
-
-def use_environment(settings: Settings) -> None:
-    """Give a check the same environment from cron as from a terminal, so that
-    what `start` tried is what the schedule gets."""
-    kept = {k: os.environ[k] for k in ("HOME", "USER") if k in os.environ}
-    os.environ.clear()
-    os.environ.update(kept | {"PATH": settings.path, "LANG": "C.UTF-8"} | settings.env)
 
 
 def check(local: LocalState, store: ClaimStore, github: Tracker, log: list[str]) -> str:
@@ -46,7 +46,7 @@ def check(local: LocalState, store: ClaimStore, github: Tracker, log: list[str])
         log,
         report=lambda n, claim: local.record(ending(n, claim, github)),
     )
-    only = set(settings.issues) if settings.issues else None
+    only = set(settings.issues) if settings.issues is not None else None
     match queue.next(settings.merge, only, settings.label):
         case Start() as ticket:
             summary = open_thread(local, settings, Tickets(store, github), ticket)
@@ -107,10 +107,10 @@ def open_thread(
 
 
 def start(args: argparse.Namespace, repo: Path, name: str) -> None:
+    """Check until interrupted or stopped. Closing the terminal ends it too."""
     settings = Settings(
         repo=str(repo),
         tool=args.tool,
-        path=os.environ["PATH"],
         model=args.model,
         provider=args.provider,
         permission_mode=args.permission_mode,
@@ -118,42 +118,60 @@ def start(args: argparse.Namespace, repo: Path, name: str) -> None:
         issues=args.issues,
         label=args.label,
         every=args.every,
-        env=dict(args.env),
     )
-    use_environment(settings)
-    path = path_for(name)
     github = GitHub(repo)
-    if github.name.lower() != name.lower():
-        raise RuntimeError(
-            f"gh uses {github.name} but origin is {name}; run `gh repo set-default`"
-        )
+    github.require_origin()
     _ = github.labels, github.login
-    with local_state(path, wait=True) as local:
-        schedule.install(name, str(repo), args.every, path.with_suffix(".log"))
-        merging = "merges" if settings.merge else "stops at the pull request"
-        print(f"checking {name} every {args.every} minutes; {merging}", flush=True)
-        for issue, thread in local.threads.items():
-            if thread.merge and not settings.merge:
-                print(f"#{issue} was opened to merge, and still will")
-        local.settings, local.scheduled, local.failed_starts = settings, True, 0
-        seen = local.events[-1].id if local.events else 0
-        last = recorded_check(local, repo)
-        changed = bool(local.events) and local.events[-1].id > seen
-    follow = sys.stdout.isatty()
-    if not (follow and changed):
-        print(described(last))
-    if follow:
-        watch(name, seen)
+    path = path_for(name)
+    # So that a ticket whose thread is being opened is given back.
+    for ending_signal in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(ending_signal, signal.default_int_handler)
+    with only_queue(path):
+        with local_state(path) as local:
+            local.settings, local.stop_requested = settings, False
+            local.failed_starts = 0
+            merging = "merges" if settings.merge else "stops at the pull request"
+            print(f"checking {name} every {args.every} minutes; {merging}")
+            print("keep this open: Ctrl-C stops the queue", flush=True)
+            for issue, thread in local.threads.items():
+                if thread.merge and not settings.merge:
+                    print(f"#{issue} was opened to merge, and still will")
+        with suppress(KeyboardInterrupt):
+            keep_checking(path, repo, timedelta(minutes=args.every))
+        print(f"\nstopped checking {name}; open threads carry on")
 
 
-def watch(name: str, seen: int | None = None) -> None:
-    """Print events as checks record them, until interrupted or stopped."""
+def keep_checking(path: Path, repo: Path, every: timedelta) -> None:
+    first = True
+    while True:
+        with local_state(path) as local:
+            if local.stop_requested:
+                return
+            seen = local.events[-1].id if local.events else 0
+            last = recorded_check(local, repo)
+            new = [e for e in local.events if e.id > seen]
+        for event in new:
+            print(line_for(event), flush=True)
+        if first and not new:
+            print(described(last), flush=True)
+        first = False
+        due = now() + every
+        while now() < due:
+            time.sleep(POLL_SECONDS)
+            if LocalState.from_json(path.read_text()).stop_requested:
+                return
+
+
+def watch(name: str) -> None:
+    """Print events as a queue in another terminal records them."""
     path = path_for(name)
     if not path.exists():
         raise RuntimeError(f"no queue for {name}")
-    warned = False
+    seen = None
     try:
         while True:
+            # Asked first, so that the last events of a queue that ends are shown.
+            on = running(path)
             local = LocalState.from_json(path.read_text())
             if seen is None:
                 seen = local.events[-RECENT:][0].id - 1 if local.events else 0
@@ -161,13 +179,9 @@ def watch(name: str, seen: int | None = None) -> None:
                 if event.id > seen:
                     print(line_for(event), flush=True)
                     seen = event.id
-            if not local.scheduled:
-                print("this queue is stopped")
+            if not on:
+                print("this queue is not running")
                 return
-            late = overdue(local)
-            if late and not warned:
-                print("no check has run lately; is cron running?", flush=True)
-            warned = late
             time.sleep(POLL_SECONDS)
     except KeyboardInterrupt:
         print("\nstopped watching; the queue is still running (`work-queue stop`)")
@@ -177,15 +191,8 @@ def line_for(event: Event) -> str:
     return f"{datetime.fromisoformat(event.at).astimezone():%a %H:%M}  {event.text}"
 
 
-def overdue(local: LocalState) -> bool:
-    if local.settings is None or local.last_check is None:
-        return False
-    age = now() - datetime.fromisoformat(local.last_check.at)
-    return age > 3 * timedelta(minutes=local.settings.every)
-
-
 def recorded_check(local: LocalState, repo: Path) -> LastCheck:
-    """Any failure is recorded, since nobody watches a scheduled check."""
+    """Any failure is recorded, since nobody may be watching."""
     before = local.last_check.log if local.last_check else []
     log: list[str] = []
     try:
@@ -207,17 +214,6 @@ def described(last: LastCheck) -> str:
     return "\n".join([f"{last.at} {last.summary}", *(f"  {line}" for line in last.log)])
 
 
-def run_check(repo: Path, name: str, quiet: bool) -> str:
-    with local_state(path_for(name)) as local:
-        if local.settings is None:
-            raise RuntimeError("no queue here yet; run `work-queue start` first")
-        use_environment(local.settings)
-        seen = local.events[-1].id if local.events else 0
-        last = recorded_check(local, repo)
-        new = [e for e in local.events if e.id > seen]
-    return "\n".join(map(line_for, new)) if quiet else described(last)
-
-
 def status(name: str) -> str:
     path = path_for(name)
     if not path.exists():
@@ -226,17 +222,15 @@ def status(name: str) -> str:
     settings, last = local.settings, local.last_check
     if settings is None:
         return f"no queue for {name}"
-    on = schedule.installed(name)
+    on = running(path)
     lines = [
-        f"{name}: " + (f"every {settings.every} minutes" if on else "stopped"),
+        f"{name}: " + (f"every {settings.every} minutes" if on else "not running"),
         f"tool: {settings.tool}, model: {settings.model or 'default'}",
         f"merge: {'on' if settings.merge else 'off'}",
     ]
     if last:
         at = datetime.fromisoformat(last.at).astimezone()
         lines.append(f"last check {at:%Y-%m-%d %H:%M}: {last.summary}")
-        if on and overdue(local):
-            lines.append(f"  overdue: see {path.with_suffix('.log')}")
         lines += [f"  {line}" for line in last.log]
     lines += [
         f"#{issue}: {tool_for(settings, thread.tool).where(thread.id)}"
@@ -248,16 +242,20 @@ def status(name: str) -> str:
 
 
 def stop(name: str) -> str:
-    schedule.remove(name)
     path = path_for(name)
-    if path.exists():
-        with local_state(path, wait=True) as local:
-            local.scheduled = False
+    if not running(path):
+        return f"no queue is running for {name}"
+    with local_state(path) as local:
+        local.stop_requested = True
     return f"stopped checking {name}; open threads carry on"
 
 
 def numbers(text: str) -> list[int]:
-    return [int(part) for part in text.replace("#", "").split(",") if part.strip()]
+    found = [int(part) for part in text.replace("#", "").split(",") if part.strip()]
+    if not found:
+        # No filter at all would work every ready issue.
+        raise argparse.ArgumentTypeError("names no issue")
+    return found
 
 
 def minutes(text: str) -> int:
@@ -267,20 +265,13 @@ def minutes(text: str) -> int:
     return value
 
 
-def assignment(text: str) -> tuple[str, str]:
-    name, equals, value = text.partition("=")
-    if not equals:
-        raise argparse.ArgumentTypeError("must be NAME=VALUE")
-    return name, value
-
-
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(prog="work-queue", description=__doc__)
     root.add_argument("--repo", type=Path, default=Path.cwd())
     commands = root.add_subparsers(dest="command", required=True)
     starting = commands.add_parser(
         "start",
-        help="check on a schedule, and show progress; run again to change settings",
+        help="check every few minutes and show progress, until Ctrl-C",
     )
     starting.add_argument("--tool", required=True, choices=sorted(TOOLS))
     starting.add_argument("--model")
@@ -290,45 +281,31 @@ def parser() -> argparse.ArgumentParser:
     starting.add_argument("--issues", type=numbers, help="only these, such as 4,7")
     starting.add_argument("--label", help="only issues that also carry this label")
     starting.add_argument("--every", type=minutes, default=5, metavar="MINUTES")
-    starting.add_argument(
-        "--env", type=assignment, action="append", default=[], metavar="NAME=VALUE"
-    )
-    checking = commands.add_parser("check", help="check now")
-    checking.add_argument("--quiet", action="store_true", help="print only changes")
     commands.add_parser("status", help="show settings, last check and open threads")
-    commands.add_parser("watch", help="show progress as it happens")
-    commands.add_parser("stop", help="remove the schedule")
+    commands.add_parser(
+        "watch", help="show the progress of a queue in another terminal"
+    )
+    commands.add_parser("stop", help="stop a queue in another terminal")
     return root
 
 
 def repo_root(path: Path) -> Path:
-    result = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(path),
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode:
-        raise RuntimeError(f"{path} is not in a git repository")
+    def ask(*question: str) -> str:
+        result = subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "--path-format=absolute", *question],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode:
+            raise RuntimeError(f"{path} is not in a git repository")
+        return result.stdout.strip()
+
+    # A submodule's git directory is inside its parent repo's.
+    if ask("--show-superproject-working-tree"):
+        return Path(ask("--show-toplevel"))
     # The main checkout, even from a worktree that may be removed later.
-    return Path(result.stdout.strip()).parent
-
-
-def repo_name(repo: Path) -> str:
-    url = subprocess.run(
-        ["git", "-C", str(repo), "remote", "get-url", "origin"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    return "/".join(url.removesuffix(".git").replace(":", "/").split("/")[-2:])
+    return Path(ask("--git-common-dir")).parent
 
 
 def main() -> int:
@@ -336,26 +313,21 @@ def main() -> int:
     output = ""
     try:
         repo = repo_root(args.repo)
-        name = repo_name(repo)
+        name = origin_name(repo)
         match args.command:
             case "start":
                 start(args, repo, name)
             case "watch":
                 watch(name)
-            case "check":
-                output = run_check(repo, name, args.quiet)
             case "status":
                 output = status(name)
             case _:
                 output = stop(name)
-    except Busy as error:
-        print(error, file=sys.stderr)
-        return 0 if args.command == "check" and args.quiet else 1
     except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
-        print(f"{now():%Y-%m-%dT%H:%M:%SZ} error: {error}", file=sys.stderr)
+        print(f"error: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("interrupted; `work-queue status` shows whether the queue is on")
+        print("interrupted")
         return 130
     if output:
         print(output)

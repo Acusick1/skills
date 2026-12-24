@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import json
 import secrets
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -20,7 +21,6 @@ EVENTS_KEPT = 200
 class Settings:
     repo: str
     tool: str
-    path: str
     model: str | None = None
     provider: str | None = None
     permission_mode: str | None = None
@@ -28,7 +28,6 @@ class Settings:
     issues: list[int] | None = None
     label: str | None = None
     every: int = 5
-    env: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -63,7 +62,7 @@ class LocalState:
     threads: dict[str, Thread] = field(default_factory=dict)
     failed_starts: int = 0
     last_check: LastCheck | None = None
-    scheduled: bool = False
+    stop_requested: bool = False
     events: list[Event] = field(default_factory=list)
 
     def record(self, text: str) -> None:
@@ -81,32 +80,52 @@ class LocalState:
             threads={n: Thread(**t) for n, t in data["threads"].items()},
             failed_starts=data["failed_starts"],
             last_check=LastCheck(**last) if last else None,
-            scheduled=data["scheduled"],
+            stop_requested=data["stop_requested"],
             events=[Event(**e) for e in data["events"]],
         )
 
 
-class Busy(Exception):
-    """Another command is using this repo's queue."""
-
-
-def state_dir() -> Path:
-    # Not XDG_STATE_HOME: cron does not have it, so checks would look elsewhere.
-    return Path.home() / ".local" / "state" / "work-queue"
-
-
 def state_path(repo_name: str) -> Path:
-    return state_dir() / f"{repo_name.replace('/', '--')}.json"
+    directory = Path.home() / ".local" / "state" / "work-queue"
+    return directory / f"{repo_name.replace('/', '--')}.json"
 
 
 @contextmanager
-def local_state(path: Path, wait: bool = False) -> Generator[LocalState]:
+def only_queue(path: Path) -> Generator[None]:
+    """Held while a queue runs. The system drops the lock if the process dies."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(".running").open("w") as lock:
+        # `running` holds the lock for an instant, so one refusal proves nothing.
+        for attempt in range(5):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as error:
+                if attempt == 4:
+                    raise RuntimeError(
+                        "a queue is already running for this repo; "
+                        "`work-queue watch` shows it, `work-queue stop` ends it"
+                    ) from error
+                time.sleep(0.1)
+        yield
+
+
+def running(path: Path) -> bool:
+    try:
+        with path.with_suffix(".running").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
+
+
+@contextmanager
+def local_state(path: Path) -> Generator[LocalState]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix(".lock").open("w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-        except BlockingIOError as error:
-            raise Busy("a check is already running for this repo") from error
+        fcntl.flock(lock, fcntl.LOCK_EX)
         state = (
             LocalState.from_json(path.read_text()) if path.exists() else LocalState()
         )

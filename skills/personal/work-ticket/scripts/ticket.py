@@ -22,7 +22,7 @@ from claims import (
     new_token,
     now,
 )
-from github import AGENT_MARKER, Comment, GitHub, Issue, PullRequest
+from github import AGENT_MARKER, Comment, CommentGone, GitHub, Issue, PullRequest
 
 
 class Tracker(Protocol):
@@ -165,17 +165,25 @@ class Tickets:
             (
                 c.id
                 for c in self.github.comments(issue)
-                if c.body.startswith(f"{AGENT_MARKER}\n**Agent handoff**")
+                if c.author == self.github.login
+                and c.body.startswith(f"{AGENT_MARKER}\n**Agent handoff**")
             ),
             None,
         )
-        if comment:
-            self.github.edit_comment(comment, text)
-        else:
-            comment = self.github.post_comment(issue, text)
+        comment = self._edit_or_post(issue, comment, text)
         if comment == claim.handoff_comment:
             return
         self.store.update(issue, token, lambda c: replace(c, handoff_comment=comment))
+
+    def _edit_or_post(self, issue: int, comment: int | None, text: str) -> int:
+        if comment:
+            try:
+                self.github.edit_comment(comment, text)
+            except CommentGone:
+                pass
+            else:
+                return comment
+        return self.github.post_comment(issue, text)
 
     def park(
         self, issue: int, token: str, body: str | None = None, new: bool = False
@@ -186,6 +194,8 @@ class Tickets:
         question = claim.question_comment
         if body is None and question is None:
             raise Refused("say what a person needs to answer")
+        if body is None and all(c.id != question for c in self.github.comments(issue)):
+            raise Refused("the question was deleted from the issue; ask it again")
         # The state changes last: a parked ticket still labelled ready counts as
         # answered, and one without its comment would wait unseen.
         text = (
@@ -197,12 +207,13 @@ class Tickets:
             self.github.issue(issue), "needs-info", {"ready-for-agent"}
         )
         if text and question and not new:
-            self.github.edit_comment(question, text)
+            question = self._edit_or_post(issue, question, text)
         elif text:
             posted = (
                 c.id
                 for c in self.github.comments(issue)
                 if c.id > max(claim.seen_comment, claim.restart_after or 0)
+                and c.author == self.github.login
                 and c.body.strip() == f"{AGENT_MARKER}\n{text}"
             )
             question = next(posted, None) or self.github.post_comment(issue, text)
@@ -316,6 +327,7 @@ def parser() -> argparse.ArgumentParser:
 def run(args: argparse.Namespace) -> dict[str, Any]:
     store = ClaimStore(args.repo)
     github = GitHub(args.repo)
+    github.require_origin()
     tickets = Tickets(store, github)
     match args.command:
         case "start":

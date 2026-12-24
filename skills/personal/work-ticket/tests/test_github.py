@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
-from github import AGENT_MARKER, Comment, GitHub, named_blockers
+from github import AGENT_MARKER, Comment, CommentGone, GitHub, IssueGone, named_blockers
 
 
 class CannedGitHub(GitHub):
@@ -68,3 +69,39 @@ class TestComments:
     def test_quoting_an_agent_still_counts_as_a_person(self) -> None:
         assert Comment(1, "dev", True, f"> {AGENT_MARKER}\n\nB").from_person
         assert not Comment(1, "dev", True, f"{AGENT_MARKER}\nB").from_person
+
+
+class TestErrors:
+    def failing(self, monkeypatch: pytest.MonkeyPatch, message: str) -> GitHub:
+        def run(command: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(command, 1, "", message)
+
+        monkeypatch.setattr(subprocess, "run", run)
+        return GitHub(Path())
+
+    def test_lost_access_is_not_a_deleted_issue(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        github = self.failing(
+            monkeypatch,
+            "GraphQL: Could not resolve to a Repository with the name 'o/r'.",
+        )
+        with pytest.raises(RuntimeError) as caught:
+            github.issue(1)
+        assert not isinstance(caught.value, IssueGone)
+        github = self.failing(
+            monkeypatch,
+            "GraphQL: Could not resolve to an issue or pull request with the number of 1.",
+        )
+        with pytest.raises(IssueGone):
+            github.issue(1)
+
+    def test_a_deleted_comment_is_told_apart(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for message, gone in (("Not Found (HTTP 404)", True), ("HTTP 502", False)):
+            github = self.failing(monkeypatch, message)
+            github.__dict__["_repo_info"] = {"nameWithOwner": "o/r"}
+            with pytest.raises(RuntimeError) as caught:
+                github.edit_comment(1, "x")
+            assert isinstance(caught.value, CommentGone) is gone

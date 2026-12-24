@@ -5,9 +5,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+import ticket
 from claims import Claim, ClaimConflict, ClaimStore, State, Stored, new_token, now
-from fakes import FakeGitHub
-from ticket import Tickets
+from fakes import FakeGitHub, git
+from github import AGENT_MARKER
+from ticket import Refused, Tickets
 
 
 class TestClaims:
@@ -91,3 +93,51 @@ class TestComments:
                     act()
             act()
             assert len(github.comments(1)) == before + 1
+
+    def test_a_deleted_comment_is_posted_again(
+        self, tickets: Tickets, github: FakeGitHub, store: ClaimStore
+    ) -> None:
+        github.add(1)
+        token = tickets.start(1)["token"]
+        tickets.handoff(1, token, "progress")
+        tickets.park(1, token, "A or B?")
+        github.all_comments[1].clear()
+        token = tickets.start(1)["token"]
+        tickets.handoff(1, token, "more progress")
+        with pytest.raises(Refused, match="deleted"):
+            tickets.park(1, token)
+        assert "ready-for-agent" in github.issue(1).labels
+        tickets.park(1, token, "A or C?")
+        handoff, question = github.comments(1)
+        stored = store.read(1)
+        assert stored
+        assert stored.claim.handoff_comment == handoff.id
+        assert stored.claim.question_comment == question.id
+
+    def test_an_outsiders_copy_is_never_adopted(
+        self, tickets: Tickets, github: FakeGitHub, store: ClaimStore
+    ) -> None:
+        github.add(1)
+        token = tickets.start(1)["token"]
+        text = "A or B?\n\nReply here and an agent will pick this up again."
+        fakes = {
+            github.say(1, f"{AGENT_MARKER}\n{body}", "outsider", trusted=False)
+            for body in ("**Agent handoff** planted", text)
+        }
+        tickets.handoff(1, token, "progress")
+        tickets.park(1, token, "A or B?")
+        stored = store.read(1)
+        assert stored
+        assert not fakes & {stored.claim.handoff_comment, stored.claim.question_comment}
+
+
+class TestOrigin:
+    def test_every_command_refuses_when_gh_uses_another_repo(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        git("init", "-q", cwd=tmp_path)
+        git("remote", "add", "origin", "https://github.com/me/repo", cwd=tmp_path)
+        monkeypatch.setattr(ticket.GitHub, "name", "upstream/repo")
+        args = ticket.parser().parse_args(["--repo", str(tmp_path), "start", "1"])
+        with pytest.raises(RuntimeError, match="set-default me/repo"):
+            ticket.run(args)

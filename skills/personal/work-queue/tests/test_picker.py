@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -114,6 +115,26 @@ class TestRequeue:
         assert isinstance(queue.next(), Idle)
         github.say(issue, body, trusted=trusted)
         assert isinstance(queue.next(), expected)
+
+    @pytest.mark.parametrize(
+        ("change", "reason"),
+        [
+            ({"assignees": frozenset({"teammate"})}, "assigned to teammate"),
+            ({"labels": frozenset({"ready-for-human"})}, "labelled ready-for-human"),
+            ({"assignees": frozenset({"me"})}, None),
+        ],
+    )
+    def test_a_person_who_takes_a_parked_ticket_keeps_it(
+        self, tickets: Tickets, queue: Queue, github: FakeGitHub,
+        change: dict[str, object], reason: str | None,
+    ) -> None:  # fmt: skip
+        github.labels["ready-for-human"] = "ready-for-human"
+        github.add(1)
+        tickets.park(1, tickets.start(1)["token"], "A or B?")
+        github.all_issues[1] = replace(github.all_issues[1], **change)
+        github.say(1, "I will do this one by hand")
+        assert isinstance(queue.next(), Start) is (reason is None)
+        assert queue.log == ([f"#1: {reason}"] if reason else [])
 
     def test_answered_ticket_goes_first_and_carries_the_reply(
         self, queue: Queue, tickets: Tickets, github: FakeGitHub

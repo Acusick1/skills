@@ -258,14 +258,28 @@ class Queue:
             else:
                 yield issue, None
 
+    def _with_a_person(self, issue: Issue, claim: Claim) -> str | None:
+        """Why a parked ticket is no longer an agent's to continue."""
+        if others := sorted(issue.assignees - {claim.holder}):
+            return f"assigned to {', '.join(others)}"
+        for name in ("ready-for-human", "wontfix"):
+            label = self.github.labels.get(name)
+            if label in issue.labels:
+                return f"labelled {label}"
+        return None
+
     def _wants_agent(self, issue: Issue, stored: Stored) -> bool:
         claim = stored.claim
         if claim.state is State.PARKED:
-            return self.github.labels["ready-for-agent"] in issue.labels or any(
+            answered = self.github.labels["ready-for-agent"] in issue.labels or any(
                 c.from_person
                 and c.id > max(claim.seen_comment, claim.restart_after or 0)
                 for c in self.github.comments(issue.number)
             )
+            taken = answered and self._with_a_person(issue, claim)
+            if taken:
+                self.log.append(f"#{issue.number}: {taken}")
+            return answered and not taken
         if claim.pr is None:
             return False
         pr = self.github.pull_request(claim.pr)
