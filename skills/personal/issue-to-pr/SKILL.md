@@ -34,6 +34,7 @@ If any fails, stop and report which, changing nothing on the tracker. Otherwise 
 ## 2. Branch and draft PR
 
 - `git fetch origin`, then `git worktree add --no-track -b issue-<n>-<slug> <repo>/worktrees/issue-<n>-<slug> origin/<default>`, and push with `git push -u origin issue-<n>-<slug>` (a tracking branch would push to the default branch). When resuming, after `git fetch origin` run `git worktree add -B <branch> <repo>/worktrees/<branch> origin/<branch>` instead (this resets any stale local copy) and skip the push; skip opening a draft PR if one is open.
+- Work in the worktree by its full path: `cd` into it within a command, or use `git -C <worktree>`, and give file tools absolute paths. Do not move the session itself into it: that can raise a permission prompt, which stops unattended work.
 - If `.pre-commit-config.yaml` exists and `git rev-parse --git-path hooks/pre-commit` names no file, run `uvx pre-commit install`.
 - Make the first commit as soon as there is real work, push, and open a **draft** PR the way `docs/agents/issue-tracker.md` says, so the board shows the issue in progress. A change that fits in one commit opens the draft with it. If draft PRs are unavailable, open a normal PR titled `[WIP] ...`.
 
