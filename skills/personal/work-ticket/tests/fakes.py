@@ -88,6 +88,12 @@ class FakeGitHub:
             self.all_issues[issue.number], assignees=frozenset({self.login})
         )
 
+    def unassign_me(self, issue: Issue) -> None:
+        current = self.all_issues[issue.number]
+        self.all_issues[issue.number] = replace(
+            current, assignees=current.assignees - {self.login}
+        )
+
     def pull_request(self, url: str) -> PullRequest:
         return self.prs[url]
 

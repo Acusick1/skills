@@ -225,6 +225,27 @@ class TestRelease:
         assert github.comments(issue) == []
         assert isinstance(queue.next(), Idle)
 
+    def test_the_threads_own_assignment_is_undone(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub
+    ) -> None:
+        github.add(1)
+        issue, token = launch(queue, tickets)
+        github.add(1, assignees=frozenset({"me"}))
+        with pytest.raises(Refused, match="park it"):
+            tickets.release(issue, token)
+        github.add(1, assignees=frozenset({"me"}), open_blockers=(2,))
+        tickets.release(issue, token)
+        assert github.issue(issue).assignees == frozenset()
+        github.add(1)
+        assert claimed(queue.next()).issue == issue
+
+    def test_a_persons_own_assignment_is_kept(
+        self, tickets: Tickets, github: FakeGitHub
+    ) -> None:
+        github.add(1, assignees=frozenset({"me"}))
+        tickets.release(1, tickets.start(1)["token"])
+        assert github.issue(1).assignees == {"me"}
+
     def test_failed_launch_can_always_be_released(
         self, queue: Queue, tickets: Tickets, github: FakeGitHub
     ) -> None:
@@ -460,6 +481,73 @@ class TestLiveness:
         thread.quiet_since = (now() - timedelta(minutes=21)).isoformat()
         assert isinstance(queue.next(), Idle)
         assert state(store, issue) is State.PARKED
+
+    def test_a_thread_waiting_for_a_person_is_parked_and_the_next_ticket_starts(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub, store: ClaimStore,
+    ) -> None:  # fmt: skip
+        github.add(1)
+        github.add(2)
+        issue, token = launch(queue, tickets)
+        thread = queue.local.threads[str(issue)] = Thread("claude", "x")
+        closed: list[str] = []
+        queue.close = lambda t: closed.append(t.id)
+        queue.activity = lambda _: Activity.WAITING
+        assert isinstance(queue.next(), Working)
+        thread.waiting_since = (now() - timedelta(minutes=4)).isoformat()
+        assert isinstance(queue.next(), Working)
+        # Answered in time, so the next prompt gets its own five minutes.
+        queue.activity = lambda _: Activity.ACTIVE
+        assert isinstance(queue.next(), Working)
+        queue.activity = lambda _: Activity.WAITING
+        assert isinstance(queue.next(), Working)
+        assert closed == []
+        thread.waiting_since = (now() - timedelta(minutes=6)).isoformat()
+        assert claimed(queue.next()).issue == 2
+        assert closed == ["x"]
+        assert state(store, issue) is State.PARKED
+        assert "nobody was there to answer" in github.comments(issue)[-1].body
+        with pytest.raises(ClaimLost):
+            tickets.verify(issue, token)
+
+    def test_sleep_does_not_count_as_waiting(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub
+    ) -> None:
+        github.add(1)
+        issue, _ = launch(queue, tickets)
+        asleep = (now() - timedelta(hours=9)).isoformat()
+        thread = Thread("claude", "x", waiting_since=asleep)
+        queue.local.threads[str(issue)] = thread
+        queue.local.last_check = LastCheck(asleep, "", [])
+        queue.activity = lambda _: Activity.WAITING
+        assert isinstance(queue.next(), Working)
+
+    def test_a_thread_that_cannot_be_closed_still_loses_the_ticket(
+        self, queue: Queue, tickets: Tickets, github: FakeGitHub, store: ClaimStore
+    ) -> None:
+        def broken(_: Thread) -> None:
+            raise RuntimeError("no such job")
+
+        github.add(1)
+        issue, _ = launch(queue, tickets)
+        since = (now() - timedelta(minutes=6)).isoformat()
+        queue.local.threads[str(issue)] = Thread("claude", "x", waiting_since=since)
+        queue.activity, queue.close = lambda _: Activity.WAITING, broken
+        assert isinstance(queue.next(), Idle)
+        assert state(store, issue) is State.PARKED
+        assert "#1: could not close its thread: no such job" in queue.log
+
+    def test_a_thread_waiting_before_it_starts_counts_as_a_failed_start(
+        self, queue: Queue, github: FakeGitHub, store: ClaimStore
+    ) -> None:
+        github.add(1)
+        issue = claimed(queue.next()).issue
+        since = (now() - timedelta(minutes=6)).isoformat()
+        queue.local.threads[str(issue)] = Thread("claude", "x", waiting_since=since)
+        queue.activity = lambda _: Activity.WAITING
+        queue.next(issues=set())
+        assert store.read(issue) is None
+        assert queue.local.failed_starts == 1
+        assert github.comments(issue) == []
 
     def test_a_thread_that_cannot_be_seen_is_given_up_after_two_hours(
         self, queue: Queue, tickets: Tickets, github: FakeGitHub, store: ClaimStore,

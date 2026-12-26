@@ -17,7 +17,7 @@ Starting a queue is the user's authorisation for every thread it opens and, with
 - **`status`** (the default when a queue is running): settings, last check, why issues were skipped, open threads, and recent events with their links.
 - **`stop`**: end the queue from another terminal. Open threads carry on, and the next `start` follows them again.
 
-For `claude`, pass `--permission-mode` with the mode the user wants for unattended work: without it, a thread stops at the first permission prompt. `status` says when a thread is waiting for the user.
+Threads run with nobody there. In `claude`, anything that would ask for permission or an answer is refused, and the agent is told to find another way or park the ticket. Pass `--permission-mode` with the mode the user wants for unattended work: without it, most commands need permission and so are refused. A thread that still ends up waiting for a person for five minutes, in either tool, loses its ticket: the queue parks it with a comment and moves on. A reply on the issue restarts it.
 
 To change the settings, or to clear the pause that follows two threads in a row failing to start, `stop` the queue and `start` it again. Open threads keep the settings they were opened with.
 

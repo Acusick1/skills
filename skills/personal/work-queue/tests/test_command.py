@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from datetime import timedelta
 from pathlib import Path
@@ -78,6 +79,8 @@ class TestTools:
         claude = tools.ClaudeCode(settings)
         cli.output = "backgrounded · 0a1b2c3d · title\n"
         assert claude.open("title", "prompt") == "0a1b2c3d"
+        claude.close("0a1b2c3d")
+        assert cli.commands[-1] == ("claude", "stop", "0a1b2c3d")
         cli.output = (
             '[{"pid": 1}, {"id": "0a1b2c3d", "state": "working"},'
             ' {"id": "ffffffff", "state": "done"}, {"id": "eeeeeeee", "state": "blocked"}]'
@@ -88,6 +91,32 @@ class TestTools:
         cli.output = "something else"
         with pytest.raises(RuntimeError, match="no session id"):
             claude.open("title", "prompt")
+
+    @pytest.mark.parametrize(
+        ("event", "matcher", "reason"),
+        [
+            ("PermissionRequest", "*", tools.REFUSED),
+            ("PreToolUse", "AskUserQuestion", tools.UNANSWERED),
+        ],
+    )
+    def test_claude_threads_refuse_what_would_wait_for_a_person(
+        self, settings: Settings, cli: FakeRun, event: str, matcher: str, reason: str
+    ) -> None:
+        cli.output = "backgrounded · 0a1b2c3d · title\n"
+        tools.ClaudeCode(settings).open("title", "prompt")
+        command = cli.commands[0]
+        passed = json.loads(command[command.index("--settings") + 1])
+        (entry,) = passed["hooks"][event]
+        assert entry["matcher"] == matcher
+        shell = ["sh", "-c", entry["hooks"][0]["command"]]
+        printed = subprocess.run(shell, capture_output=True, text=True, check=True)
+        output = json.loads(printed.stdout)["hookSpecificOutput"]
+        assert output["hookEventName"] == event
+        assert "deny" in (
+            output.get("permissionDecision"),
+            output.get("decision", {}).get("behavior"),
+        )
+        assert reason in printed.stdout
 
 
 class TestCheck:

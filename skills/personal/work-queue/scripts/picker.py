@@ -27,6 +27,8 @@ STALE_AFTER = timedelta(hours=2)
 START_WITHIN = timedelta(minutes=30)
 # Longer than one check, so a thread that looks stopped once is not given up on.
 DEAD_AFTER = timedelta(minutes=20)
+# Time for someone watching to answer before the ticket is parked.
+WAIT_FOR_PERSON = timedelta(minutes=5)
 FAILED_STARTS_BEFORE_PAUSE = 2
 
 
@@ -64,6 +66,7 @@ class Queue:
     unstarted: set[int] = field(default_factory=set)
     flagged: set[int] = field(default_factory=set)
     report: Callable[[int, Claim | None], None] = lambda *_: None
+    close: Callable[[Thread], None] = lambda _: None
 
     def _mine(self, claim: Claim) -> bool:
         return claim.state in HELD and claim.instance == self.local.instance
@@ -136,12 +139,20 @@ class Queue:
         else:
             if activity is not Activity.STOPPED:
                 if activity is Activity.WAITING:
+                    if thread.waiting_since is None or self._slept():
+                        thread.waiting_since = now().isoformat()
+                    since = datetime.fromisoformat(thread.waiting_since)
+                    if now() - since >= WAIT_FOR_PERSON:
+                        return False
                     self.log.append(f"#{issue}: its thread is waiting for you")
+                else:
+                    thread.waiting_since = None
                 if claim.state is State.RUNNING:
                     self.local.failed_starts = 0
                 thread.quiet_since = None
                 self.store.update(issue, claim.token, lambda c: c)
                 return True
+            thread.waiting_since = None
         # Time the machine was asleep says nothing about the thread.
         if thread.quiet_since is None or thread.unseen != unseen or self._slept():
             thread.quiet_since, thread.unseen = now().isoformat(), unseen
@@ -165,7 +176,10 @@ class Queue:
             limit = START_WITHIN if claim.state is State.RESERVED else DEAD_AFTER
             if self._alive(issue, claim, thread) if thread else age < limit:
                 return True
-            self._give_up(issue, stored)
+            waiting = thread is not None and thread.waiting_since is not None
+            self._give_up(issue, stored, waiting)
+            if thread and waiting:
+                self._close(issue, thread)
             return False
         except (ClaimConflict, ClaimLost):
             self.log.append(f"#{issue}: changed during the check")
@@ -176,7 +190,14 @@ class Queue:
             self.log.append(f"#{issue}: {error}")
             return self._mine(claim)
 
-    def _give_up(self, issue: int, stored: Stored) -> None:
+    def _close(self, issue: int, thread: Thread) -> None:
+        # It no longer holds the ticket, so one left open does no harm.
+        try:
+            self.close(thread)
+        except RuntimeError as error:
+            self.log.append(f"#{issue}: could not close its thread: {error}")
+
+    def _give_up(self, issue: int, stored: Stored, waiting: bool = False) -> None:
         tickets = Tickets(self.store, self.github)
         claim = stored.claim
         if claim.state is State.RESERVED:
@@ -211,8 +232,13 @@ class Queue:
         tickets.park(
             issue,
             fenced.token,
-            "The agent working on this stopped before finishing. "
-            'Reply with anything, such as "try again", to restart it.',
+            (
+                "The agent working on this stopped to ask for something in its own "
+                "thread, and nobody was there to answer. "
+                if waiting
+                else "The agent working on this stopped before finishing. "
+            )
+            + 'Reply with anything, such as "try again", to restart it.',
             new=True,
         )
 

@@ -45,6 +45,7 @@ def check(local: LocalState, store: ClaimStore, github: Tracker, log: list[str])
         lambda t: tool_for(settings, t.tool).activity(t.id),
         log,
         report=lambda n, claim: local.record(ending(n, claim, github)),
+        close=lambda t: tool_for(settings, t.tool).close(t.id),
     )
     only = set(settings.issues) if settings.issues is not None else None
     match queue.next(settings.merge, only, settings.label):

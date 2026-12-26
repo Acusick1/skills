@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import subprocess
 from dataclasses import dataclass
 from enum import Enum, auto
@@ -12,6 +13,14 @@ from typing import Any, ClassVar, Protocol
 from config import Settings
 
 TOOL_TIMEOUT_SECONDS = 90
+REFUSED = (
+    "Nobody is here to approve this, so it was refused. Continue in a way that needs "
+    "no approval. If there is none, park the ticket and say what needs approving."
+)
+UNANSWERED = (
+    "Nobody is here to answer. Settle it from the issue and the repo if they decide "
+    "it. Otherwise park the ticket with the question."
+)
 
 
 class Activity(Enum):
@@ -33,6 +42,10 @@ class Tool(Protocol):
 
     def where(self, thread: str) -> str:
         """How a person opens the conversation."""
+        ...
+
+    def close(self, thread: str) -> None:
+        """End a conversation that waits for a person, where the tool can."""
         ...
 
 
@@ -101,6 +114,35 @@ class T3Code:
     def where(self, thread: str) -> str:
         return f"T3 Code, thread {thread}"
 
+    def close(self, thread: str) -> None:
+        """T3 Code cannot end a thread from outside. It has lost the ticket by
+        now, so it stops at its next `ticket` command if someone answers it."""
+
+
+def hook(event: str, matcher: str, output: dict[str, Any]) -> dict[str, Any]:
+    answer = json.dumps({"hookSpecificOutput": {"hookEventName": event, **output}})
+    command = f"printf %s {shlex.quote(answer)}"
+    return {
+        event: [
+            {"matcher": matcher, "hooks": [{"type": "command", "command": command}]}
+        ]
+    }
+
+
+# Refuses whatever would otherwise wait for a person, and tells the agent why.
+UNATTENDED = {
+    "hooks": hook(
+        "PermissionRequest",
+        "*",
+        {"decision": {"behavior": "deny", "message": REFUSED}},
+    )
+    | hook(
+        "PreToolUse",
+        "AskUserQuestion",
+        {"permissionDecision": "deny", "permissionDecisionReason": UNANSWERED},
+    )
+}
+
 
 @dataclass
 class ClaudeCode:
@@ -111,6 +153,7 @@ class ClaudeCode:
 
     def open(self, title: str, prompt: str) -> str:
         command = ["claude", "--bg", "--name", title]
+        command += ["--settings", json.dumps(UNATTENDED)]
         if self.settings.model:
             command += ["--model", self.settings.model]
         if self.settings.permission_mode:
@@ -132,6 +175,9 @@ class ClaudeCode:
 
     def where(self, thread: str) -> str:
         return f"Claude Code, `claude attach {thread}`"
+
+    def close(self, thread: str) -> None:
+        run(self.settings, "claude", "stop", thread)
 
 
 TOOLS: dict[str, type[T3Code | ClaudeCode]] = {

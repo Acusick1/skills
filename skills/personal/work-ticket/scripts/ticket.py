@@ -37,6 +37,7 @@ class Tracker(Protocol):
     def edit_comment(self, comment: int, body: str) -> None: ...
     def set_labels(self, issue: Issue, add: str, remove: set[str]) -> None: ...
     def assign_only_me(self, issue: Issue) -> None: ...
+    def unassign_me(self, issue: Issue) -> None: ...
     def pull_request(self, url: str) -> PullRequest: ...
     def convert_to_draft(self, url: str) -> None: ...
     def default_branch_failing(self) -> bool: ...
@@ -254,8 +255,16 @@ class Tickets:
         stored = self.store.held(issue, token)
         if stored.claim.state is State.RUNNING:
             details = self.github.issue(issue)
-            if stored.claim.previous or not unavailable(self.github, details):
+            # A queue takes a new ticket only while it is unassigned, so the thread
+            # made this assignment. Left behind, it would hide the ticket for good.
+            mine = {self.github.login} & details.assignees
+            if stored.claim.instance is None:
+                mine = set()
+            freed = replace(details, assignees=details.assignees - mine)
+            if stored.claim.previous or not unavailable(self.github, freed):
                 raise Refused("the queue would pick this up again; park it instead")
+            if mine:
+                self.github.unassign_me(details)
         self.restore(issue, stored)
 
     def restore(self, issue: int, stored: Stored) -> None:

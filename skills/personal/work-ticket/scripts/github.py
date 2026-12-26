@@ -269,6 +269,9 @@ class GitHub:
         if args:
             self._run("issue", "edit", str(issue.number), *args)
 
+    def unassign_me(self, issue: Issue) -> None:
+        self._run("issue", "edit", str(issue.number), "--remove-assignee=@me")
+
     def pull_request(self, url: str) -> PullRequest:
         data = self._json("pr", "view", url, "--json", "url,state,isDraft,reviews")
         # Only a reviewer's latest verdict counts; a comment is not a verdict.
