@@ -1,0 +1,3 @@
+interface:
+  display_name: "Work Ticket"
+  short_description: "Own one issue in this conversation, with a handoff"
