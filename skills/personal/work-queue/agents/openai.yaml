@@ -1,5 +1,5 @@
 interface:
   display_name: "Work Queue"
-  short_description: "Drain ready-for-agent issues through issue-to-pr"
+  short_description: "Open one thread per ready-for-agent issue"
 policy:
   allow_implicit_invocation: false
