@@ -12,11 +12,11 @@ Picks issues, claims them, hands each to `issue-to-pr`, and merges the result wh
 
 Either can add `merge` or `no merge`. `check` can add `at most <n> at once`, which is 3 when unsaid.
 
-It needs a repo set up with `/onboard-repo`, and `gh`, `gitleaks` and the tracker's tools working on this computer.
+It needs a repo set up with `/onboard-repo`, and `gh`, `betterleaks` and the tracker's tools working on this computer.
 
 ## Shared state
 
-Run `gh auth status --active` and `gitleaks version`, and stop with a report if either fails: an agent that can't post can't say why it stopped.
+Run `gh auth status --active` and `betterleaks version`, and stop with a report if either fails: an agent that can't post can't say why it stopped.
 
 Run `git fetch origin`, then read `issue-tracker.md`, `triage-labels.md` and `backlog.yaml` in `docs/agents/` from the default branch (`git show origin/<default>:docs/agents/backlog.yaml`). The **bold** operations below are defined in the tracker file, mostly in its `## Agent work` section. `triage-labels.md` gives the repo's own names for `ready-for-agent` and `needs-info`.
 

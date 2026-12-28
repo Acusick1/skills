@@ -88,4 +88,4 @@ Commit, push, and open the PR, calling the Skill tool with `pr` for its body. Li
 - The default branch requires green CI and a review before merging. Agents never approve, so with a review required, a person approves every PR, including those agents may merge.
 - For Linear, its GitHub integration has access to this repo, so PRs link to issues and close them on merge.
 
-Remove the worktree once pushed. Tell the user the PR link, your recommendations, and that the repo is ready once the PR merges: label an issue `ready-for-agent` and run `backlog`, or ask for a status update. Each person who runs agents needs `gh`, `gitleaks` and the tracker's tools on their computer.
+Remove the worktree once pushed. Tell the user the PR link, your recommendations, and that the repo is ready once the PR merges: label an issue `ready-for-agent` and run `backlog`, or ask for a status update. Each person who runs agents needs `gh`, `betterleaks` and the tracker's tools on their computer.
