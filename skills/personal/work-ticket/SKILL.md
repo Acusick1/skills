@@ -5,7 +5,7 @@ description: Own one GitHub issue in this conversation, from claiming it to a re
 
 # Work ticket
 
-One conversation owns one issue. This skill holds the claim and keeps the handoff; `issue-to-pr` does the work.
+One conversation owns one issue. This skill holds the claim and keeps the handoff; `issue-to-pr` does the work. The repo needs the GitHub tracker setup that `/onboard-repo` writes, since `issue-to-pr` reads its `## Agent work` section.
 
 Arguments: `<n> [token=<token>] [merge] [takeover]`. `work-queue` passes `token`. Use `takeover` only when the user asks for it.
 
@@ -42,7 +42,7 @@ Call the Skill tool with `issue-to-pr`, passing `<n>`, and follow it in this con
 - **`replies`** from `start` are people's answers to the open question. If they do not settle it, go straight to "Park" without a comment.
 - **`changes_requested`** means a reviewer sent the pull request back. Read its reviews and inline comments from people with access to the repo, and treat them as part of the spec.
 - **Handoff.** After each numbered step of `issue-to-pr`, each review round, and before any long wait, run `ticket handoff <n> --token <token> --body-file -` with the template below.
-- **Decisions and stops.** Where `issue-to-pr` would ask the user and wait, or stops early, go to "Park". If its gate refuses because the issue is closed, blocked, assigned to someone else or already has a pull request, try `ticket release <n> --token <token>` first, which needs no comment; park only if that is refused.
+- **Decisions and stops.** Where `issue-to-pr` asks a person or goes to its "Stopping", go to "Park" below in its place: `ticket` posts the comment and changes the labels, so do not run the tracker file's **Park** or **Unpark** as well. If its gate refuses because the issue is closed, blocked, assigned to someone else or already has a pull request, try `ticket release <n> --token <token>` first, which needs no comment; park only if that is refused.
 
 If any `ticket` command exits 3, stop at once: push nothing more, and tell the user who holds the ticket.
 

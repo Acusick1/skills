@@ -1,5 +1,5 @@
 interface:
   display_name: "Onboard Repo"
-  short_description: "Bring a repo onto the shared agent practices"
+  short_description: "Set a repo up for the shared agent skills"
 policy:
   allow_implicit_invocation: false

@@ -1,0 +1,3 @@
+interface:
+  display_name: "Status Update"
+  short_description: "Report the agent queue in chat or Slack"
