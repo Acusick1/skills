@@ -15,7 +15,7 @@ Read `docs/agents/issue-tracker.md` and `docs/agents/triage-labels.md` from the 
 
 **Otherwise**, gather the state of the queue, narrowed to any project or label the user names. Put each issue in the first group it fits:
 
-1. **Waiting on a person**: **Open** issues labelled `needs-info`, each with the question from its latest comment in one line.
+1. **Waiting on a person**: **Open** issues labelled `needs-info`, each with what it waits for, from its comments, in one line.
 2. **Ready for review**: issues with a **Linked PR** that is open and not a draft.
 3. **In progress**: issues with a **Linked PR** that is an open draft, and issues from **Find ready work** that have an assignee. Name the assignee: they have the issue.
 4. **Queued**: the rest of **Find ready work**.

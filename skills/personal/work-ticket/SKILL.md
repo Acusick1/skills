@@ -5,7 +5,7 @@ description: Own one GitHub issue in this conversation, from claiming it to a re
 
 # Work ticket
 
-One conversation owns one issue. This skill holds the claim and keeps the handoff; `issue-to-pr` does the work. The repo needs the GitHub tracker setup that `/onboard-repo` writes, since `issue-to-pr` reads its `## Agent work` section.
+One conversation owns one issue. This skill holds the claim and keeps the handoff; `issue-to-pr` does the work. The repo needs the GitHub tracker setup that `/onboard-repo` writes, since `issue-to-pr` reads its `## Agent work` section, and CI that runs on pull requests.
 
 Arguments: `<n> [token=<token>] [merge] [takeover]`. `work-queue` passes `token`. Use `takeover` only when the user asks for it.
 
@@ -39,7 +39,7 @@ Done when you hold a token and no old worktree remains.
 
 Call the Skill tool with `issue-to-pr`, passing `<n>`, and follow it in this conversation, with these additions:
 
-- **`replies`** from `start` are people's answers to the open question. If they do not settle it, go straight to "Park" without a comment.
+- **`replies`** from `start` are people's answers to the open question: use them as `issue-to-pr`'s **Answers**. If they do not settle it, go straight to "Park" without a comment.
 - **`changes_requested`** means a reviewer sent the pull request back. Read its reviews and inline comments from people with access to the repo, and treat them as part of the spec.
 - **Handoff.** After each numbered step of `issue-to-pr`, each review round, and before any long wait, run `ticket handoff <n> --token <token> --body-file -` with the template below.
 - **Decisions and stops.** Where `issue-to-pr` asks a person or goes to its "Stopping", go to "Park" below in its place: `ticket` posts the comment and changes the labels, so do not run the tracker file's **Park** or **Unpark** as well. If its gate refuses because the issue is closed, blocked, assigned to someone else or already has a pull request, try `ticket release <n> --token <token>` first, which needs no comment; park only if that is refused.
@@ -79,7 +79,7 @@ If the user answers here, or asks for more work on a finished ticket, run `ticke
 
 Only with `merge`, and only for a PR that `issue-to-pr` marked ready.
 
-1. Check that the last commit's CI is green (`gh pr checks <pr>`; a repo with no checks counts as green), then run `ticket verify <n> --token <token>` once more, and go back to step 2 if a reply asks for something.
+1. Check that the last commit's CI is green (`gh pr checks <pr>`), then run `ticket verify <n> --token <token>` once more, and go back to step 2 if a reply asks for something.
 2. Merge with an allowed method (`gh repo view --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed`), squash where several are allowed, passing `--match-head-commit <the sha whose CI you checked>`. Never bypass branch protection: if the merge is refused, run `ticket finish`, report the error and stop.
 3. Watch the post-merge runs on the default branch: take the merge sha from `gh pr view <pr> --json mergeCommit`, poll `gh run list --commit <sha>` until runs appear (none within five minutes means there are none), then `gh run watch <id> --exit-status` for each. List the runs once more afterwards, since some start late.
 4. Run `ticket finish <n> --token <token> --pr <url>`. If a run failed, give the user its link and what broke. A queue that merges starts nothing new while the default branch is failing.

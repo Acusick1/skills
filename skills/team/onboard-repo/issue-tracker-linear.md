@@ -14,6 +14,7 @@ Refer to an issue by its identifier, such as `<TEAM_KEY>-12`. `RetrieveEntities`
     "identifier": true, "title": true, "url": true, "description": true,
     "status": true, "statusType": true, "labels": true, "assignee": true,
     "gitBranchName": true, "parentIssue": true, "subIssues": true,
+    "pullRequests": {"select": {"url": true, "status": true, "sourceBranch": true}},
     "relations": {"select": {"relationType": true, "direction": true,
       "issue": {"select": {"identifier": true, "statusType": true}}}},
     "comments": {"select": {"body": true, "author": true, "createdAt": true, "url": true,
@@ -21,7 +22,7 @@ Refer to an issue by its identifier, such as `<TEAM_KEY>-12`. `RetrieveEntities`
   }}
   ```
 
-- **List issues**: `ListIssues` with `view: <LIST_VIEW>`, `limit: 50`, and a `filter` such as `{"labels": {"$all": ["<label>"]}, "statusType": {"$is": "started"}}`. While `page.hasMore` is true, call again with `skip` raised by 50.
+- **List issues**: `ListIssues` with `view: <LIST_VIEW>`, `limit: 50`, `select: {"identifier": true, "title": true, "url": true, "statusType": true, "assignee": true, "labels": true}`, and a `filter` that always holds `"team": {"$is": "<TEAM_ID>"}`, plus conditions such as `"labels": {"$all": ["<label>"]}` or `"statusType": {"$is": "started"}`. While `page.hasMore` is true, call again with `skip` raised by 50.
 - **Make an issue a sub-issue of a parent**: `parent: {"id": "<parent uuid>"}` on `CreateIssue` or `UpdateIssue`.
 - **Blocking**: Linear's native relations. Pass `[{"isBlockedBy": "<blocker uuid>"}]` as `relationships` on `CreateIssue`, or as `issueRelations` on `UpdateIssue`. An issue is unblocked when no blocker is **Open**.
 - **Comment on an issue**: `PostComment` with `target: {"type": "Issue", "id": "<uuid>"}` and `body`. Change your own comment with `EditComment`.
@@ -41,15 +42,15 @@ Read it as in **Read an issue** above.
 Used by `backlog`, `issue-to-pr` and `status-update`. `<id>` is the identifier in lowercase.
 
 - **Open**: the status type is not `completed`, `canceled` or `duplicate`.
-- **Find ready work**: **List issues** with the filter `{"labels": {"$all": ["ready-for-agent"]}, "statusType": {"$not": ["completed", "canceled", "duplicate"]}}`, sorted by identifier number with the lowest first.
+- **Find ready work**: **List issues** with the conditions `"labels": {"$all": ["ready-for-agent"]}` and `"statusType": {"$not": ["completed", "canceled", "duplicate"]}`, sorted by identifier number with the lowest first.
 - **Read for the gate**: **Read an issue**. Blockers are the issues in `relations` that block this one.
-- **Answers**: comments and replies from members of the workspace.
+- **Answers**: comments and replies from members of the workspace, leaving out those that start with `**Agent:**`. Agents post as the person running them, so that marker is what tells the two apart.
 - **Assignee check**: the issue is free if `assignee` is empty, and yours if it is you (`GetCurrentUser`).
 - **Branch**: the issue's `gitBranchName`, such as `<user>/<id>-short-title`. A branch belongs to the issue when `<id>-` starts its name or follows a `/`. Find one with `git ls-remote --heads origin | grep -E '(^|/)<id>-'`.
-- **Linked PRs**: `gh pr list --state all --limit 200 --json number,url,state,isDraft,headRefName --jq '.[] | select(.headRefName | test("(^|/)<id>-"))'`.
+- **Linked PRs**: `gh pr list --state all --limit 200 --json number,url,state,isDraft,headRefName --jq '.[] | select(.headRefName | test("(^|/)<id>-"))'`, plus the issue's `pullRequests`, which can be on any branch.
 - **PR link line**: `Fixes <identifier>`, on the first line of the PR body. Linear's GitHub integration links the PR to the issue and closes the issue on merge.
-- **Claim**: `UpdateIssue` with `assignee: {"id": "<your user uuid>"}`, adding `state: {"type": "started"}` unless the status type is already `started`. Then read the issue back: if the assignee is someone else, they got there first, so stop.
-- **Park**: **Comment on an issue** with the reason, then remove `ready-for-agent` and add `needs-info`. Keep the assignee and status, so the issue shows who stopped and where.
+- **Claim**: `UpdateIssue` with `assignee: {"id": "<your user uuid>"}`, adding `state: {"type": "started"}` unless the status type is already `started`. Then read the issue back: if the assignee is someone else, they got there first, so stop, changing nothing else.
+- **Park**: **Comment on an issue** with `**Agent:**` and the reason, then remove `ready-for-agent` and add `needs-info`. Keep the assignee and status, so the issue shows who stopped and where.
 - **Unpark**: `UpdateIssue` to remove `needs-info`, add `ready-for-agent`, and set `assignee: null`, so anyone's agent can take it.
 
 ## Wayfinding operations
@@ -59,6 +60,6 @@ Used by `/wayfinder`. The **map** is a parent issue with **child** issues as tic
 - **Map**: an issue labelled `wayfinder:map`, holding the Notes / Decisions-so-far / Fog body.
 - **Child ticket**: a sub-issue of the map (see **Make an issue a sub-issue of a parent**), labelled `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`). Once claimed, the ticket is assigned to the driving dev.
 - **Blocking**: see **Blocking** under Conventions.
-- **Frontier query**: `RetrieveEntities` on the map with `subIssues: {"select": {"identifier": true, "title": true, "statusType": true, "assignee": true, "relations": true}}`, kept to **Open** issues with no assignee and no open blocker, in map order. The first wins.
+- **Frontier query**: `RetrieveEntities` on the map, selecting `subIssues` with `identifier`, `title`, `statusType`, `assignee` and `relations` (with the same nested `select` as in **Read an issue**), and raising `offset` while `page.hasMore` is true. Keep the **Open** issues with no assignee and no open blocker, in map order. The first wins.
 - **Claim**: `UpdateIssue` with `assignee: {"id": "<your user uuid>"}`, the session's first write.
 - **Resolve**: comment the answer, close the issue, then append a context pointer (gist + link) to the map's Decisions-so-far.

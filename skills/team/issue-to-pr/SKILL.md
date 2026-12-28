@@ -17,11 +17,11 @@ Read `docs/agents/issue-tracker.md` and `docs/agents/triage-labels.md` from the 
 
 A decision is a person's only when nothing an agent can reach settles it: not the issue and its comments, ADRs, docs, the code, nor a second agent asked to weigh the evidence. Settle everything else yourself and record it as a judgement call in the PR body.
 
-Ask a person on the issue, where anyone on the team can answer: stop as in "Stopping", with the question, its options and your recommendation as the reason. One of the **Answers** on the issue settles it. When the user answers in this conversation instead, record the answer with **Comment on an issue**, **Unpark**, and start again from step 1.
+Ask a person on the issue, where anyone on the team can answer: stop as in "Stopping", with the question, its options and your recommendation as the reason. One of the **Answers** posted after the question settles it. When the user answers in this conversation instead, record the answer with **Comment on an issue**, **Unpark**, and start again from step 1.
 
 ## 1. Check the gate, then claim
 
-**Read for the gate**. Continue only if all hold:
+**Read for the gate**. When the issue was parked and its **Answers** settle the reason, **Unpark** it. Then continue only if all hold:
 
 - The issue is **Open** and labelled `ready-for-agent`.
 - The **Assignee check** says it is free, or yours.
@@ -76,7 +76,7 @@ When you stop after claiming and before the PR is ready:
 
 1. Push what you have.
 2. **Park** the issue with the reason, so it leaves the agent queue until a person clears it.
-3. Link that comment at the top of the draft PR's body, under the **PR link line**.
+3. Once a draft PR is open, link that comment in its body, under the **PR link line**.
 4. Remove the worktree.
 
 End your final message with the same reason.

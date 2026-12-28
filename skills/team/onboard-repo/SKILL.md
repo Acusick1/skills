@@ -19,7 +19,7 @@ Read before changing anything:
 - Everything the setup skill's "1. Explore" lists.
 - The default branch, and whether `.gitignore` covers `worktrees/`.
 - Whether CI runs on pull requests.
-- In Linear: the workspace (`GetCurrentUser`, selecting `organization`) and the user's teams (`ListTeams`).
+- In Linear: the workspace and the user's teams (`GetCurrentUser` with `select: {"organization": true, "teams": true}`).
 
 ## 2. Ask
 
@@ -43,7 +43,7 @@ Then show the drafts the setup skill's "3. Confirm and edit" lists, plus `docs/a
 
 Follow the setup skill's "4. Write", with these files in place of its seed choices:
 
-- **`docs/agents/issue-tracker.md`** for **Linear**: this skill's [issue-tracker-linear.md](./issue-tracker-linear.md), with `<WORKSPACE>`, `<TEAM_KEY>` and `<TEAM_NAME>` filled in, and the rest by narrowing:
+- **`docs/agents/issue-tracker.md`** for **Linear**: this skill's [issue-tracker-linear.md](./issue-tracker-linear.md), with `<WORKSPACE>`, `<TEAM_KEY>`, `<TEAM_NAME>` and `<TEAM_ID>` (its UUID) filled in, and the rest by narrowing:
 
   | Narrowing | `<SCOPE>` | `<SCOPE_CREATE>` | `<LIST_VIEW>` |
   | --- | --- | --- | --- |
@@ -75,8 +75,8 @@ Done when `grep -nE '<[A-Z_]+>' docs/agents/*` prints nothing and the block name
 
 Create each of the five triage labels the tracker lacks:
 
-- **Linear**: list what the team can use with `ListIssueLabels` (`view: {"type": "Team", "team": {"key": "<TEAM_KEY>"}}`), and create the rest with `CreateIssueLabel` (`name`, and `team: {"key": "<TEAM_KEY>"}`).
-- **GitHub**: `gh label list`, then `gh label create <name>`.
+- **Linear**: look each one up with `ListIssueLabels` (its `name`, and `view: {"type": "Team", "team": {"key": "<TEAM_KEY>"}}`), and create the missing ones with `CreateIssueLabel` (`name`, and `team: {"key": "<TEAM_KEY>"}`).
+- **GitHub**: `gh label list --limit 1000`, then `gh label create <name>`.
 
 Done when the tracker lists all five.
 
