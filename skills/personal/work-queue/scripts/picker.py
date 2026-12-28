@@ -29,6 +29,9 @@ START_WITHIN = timedelta(minutes=30)
 DEAD_AFTER = timedelta(minutes=20)
 # Time for someone watching to answer before the ticket is parked.
 WAIT_FOR_PERSON = timedelta(minutes=5)
+# The queue checks every minute while a thread waits, so a longer gap was sleep.
+WAITING_CHECK = timedelta(minutes=1)
+WAITING_GAP = timedelta(minutes=3)
 FAILED_STARTS_BEFORE_PAUSE = 2
 
 
@@ -123,9 +126,11 @@ class Queue:
             return Start(issue.number, issue.title, claim.token)
         return Idle()
 
-    def _slept(self) -> bool:
+    def _slept(self, longest_gap: timedelta = DEAD_AFTER) -> bool:
         last = self.local.last_check
-        return last is not None and now() - datetime.fromisoformat(last.at) > DEAD_AFTER
+        if last is None:
+            return False
+        return now() - datetime.fromisoformat(last.at) > longest_gap
 
     def _alive(self, issue: int, claim: Claim, thread: Thread) -> bool:
         """Whether to keep waiting for a thread. Refreshes the claim of a working
@@ -139,7 +144,7 @@ class Queue:
         else:
             if activity is not Activity.STOPPED:
                 if activity is Activity.WAITING:
-                    if thread.waiting_since is None or self._slept():
+                    if thread.waiting_since is None or self._slept(WAITING_GAP):
                         thread.waiting_since = now().isoformat()
                     since = datetime.fromisoformat(thread.waiting_since)
                     if now() - since >= WAIT_FOR_PERSON:
@@ -174,7 +179,12 @@ class Queue:
                 return False
             thread = self.local.threads.get(str(issue))
             limit = START_WITHIN if claim.state is State.RESERVED else DEAD_AFTER
-            if self._alive(issue, claim, thread) if thread else age < limit:
+            # A new token means that an earlier check gave up on the thread but
+            # could not finish parking, so what it does now no longer matters.
+            lost = thread is not None and thread.token not in (None, claim.token)
+            if not lost and (
+                self._alive(issue, claim, thread) if thread else age < limit
+            ):
                 return True
             waiting = thread is not None and thread.waiting_since is not None
             self._give_up(issue, stored, waiting)

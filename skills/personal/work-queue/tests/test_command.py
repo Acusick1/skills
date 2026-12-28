@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import argparse
 import json
+import os
+import signal
 import subprocess
+from collections.abc import Generator
 from datetime import timedelta
 from pathlib import Path
 
@@ -65,6 +69,25 @@ class TestTools:
         assert t3.activity("mcp:1") is Activity.ACTIVE
         cli.output = '{"thread": {"status": "completed"}}'
         assert t3.activity("mcp:1") is Activity.STOPPED
+
+    @pytest.mark.parametrize(
+        ("status", "pending", "expected"),
+        [
+            # What T3 Code reports while a question is open.
+            ("running", 1, Activity.WAITING),
+            ("running", 0, Activity.ACTIVE),
+            # Its last turn ended, but a background task or subagent still runs.
+            ("waiting", 0, Activity.ACTIVE),
+        ],
+    )
+    def test_t3_waits_for_a_person_only_with_a_pending_request(
+        self, settings: Settings, cli: FakeRun,
+        status: str, pending: int, expected: Activity,
+    ) -> None:  # fmt: skip
+        cli.output = json.dumps(
+            {"thread": {"status": status, "pendingRequestCount": pending}}
+        )
+        assert tools.T3Code(settings).activity("mcp:1") is expected
 
     def test_a_deleted_t3_thread_is_not_running_but_an_outage_is_an_error(
         self, settings: Settings, cli: FakeRun
@@ -159,6 +182,34 @@ class TestCheck:
         cli.output = "backgrounded · 0a1b2c3d"
         assert self.check(local, store, github).startswith(then)
         assert github.comments(1) == []
+
+    def test_a_waiting_thread_is_closed(
+        self, settings: Settings, cli: FakeRun, store: ClaimStore, github: FakeGitHub
+    ) -> None:
+        github.add(1)
+        local = LocalState(settings=settings)
+        cli.output = "backgrounded · 0a1b2c3d"
+        self.check(local, store, github)
+        thread = local.threads["1"]
+        assert thread.token
+        Tickets(store, github).start(1, thread.token)
+        thread.waiting_since = (now() - timedelta(minutes=6)).isoformat()
+        cli.output = '[{"id": "0a1b2c3d", "state": "blocked"}]'
+        assert self.check(local, store, github) == "nothing to start"
+        assert cli.commands[-1] == ("claude", "stop", "0a1b2c3d")
+
+    def test_interrupting_a_launch_gives_the_ticket_back(
+        self, settings: Settings, store: ClaimStore, github: FakeGitHub,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip
+        def interrupted(*_: object) -> str:
+            raise KeyboardInterrupt
+
+        github.add(1)
+        monkeypatch.setattr(tools, "run", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            self.check(LocalState(settings=settings), store, github)
+        assert store.read(1) is None
 
     def test_a_finished_tickets_unreachable_tool_does_not_matter(
         self, settings: Settings, cli: FakeRun, store: ClaimStore, github: FakeGitHub
@@ -293,7 +344,9 @@ class TestQueueProcess:
 
         def sleep(_: float) -> None:
             if len(checks) == 3:
-                assert work_queue.stop(NAME).startswith("stopped")
+                # Its own waiting for the queue to end must not call this again.
+                monkeypatch.setattr(work_queue.time, "sleep", lambda _: None)
+                assert "still ending" in work_queue.stop(NAME)
 
         monkeypatch.setattr(work_queue, "recorded_check", check)
         monkeypatch.setattr(work_queue.time, "sleep", sleep)
@@ -301,6 +354,60 @@ class TestQueueProcess:
             work_queue.keep_checking(path, tmp_path, timedelta(milliseconds=20))
         shown = [line.split("  ")[-1] for line in capsys.readouterr().out.splitlines()]
         assert shown == ["event 1", "event 2", "event 3"]
+
+    @pytest.fixture
+    def signals(self) -> Generator[None]:
+        before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
+        yield
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+    @pytest.mark.usefixtures("signals")
+    @pytest.mark.parametrize("ending", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+    def test_start_runs_after_an_earlier_stop_and_ends_cleanly_on_a_signal(
+        self, path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str], ending: signal.Signals,
+    ) -> None:  # fmt: skip
+        class Ready(FakeGitHub):
+            def __init__(self, _: Path) -> None:
+                super().__init__()
+
+            def require_origin(self) -> None: ...
+
+        checks: list[Settings | None] = []
+
+        def check(local: LocalState, _: Path) -> LastCheck:
+            checks.append(local.settings)
+            os.kill(os.getpid(), ending)
+            return LastCheck(now().isoformat(), "nothing to start", [])
+
+        monkeypatch.setattr(work_queue, "GitHub", Ready)
+        monkeypatch.setattr(work_queue, "recorded_check", check)
+        with local_state(path) as local:
+            local.stop_requested = True
+        args = work_queue.parser().parse_args(["start", "--tool", "t3", "--merge"])
+        assert isinstance(args, argparse.Namespace)
+        work_queue.start(args, tmp_path, NAME)
+        assert [s and s.merge for s in checks] == [True]
+        assert "stopped checking" in capsys.readouterr().out
+        assert not running(path)
+
+    def test_a_waiting_thread_is_checked_every_minute(
+        self, path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        checks: list[int] = []
+
+        def check(local: LocalState, _: Path) -> LastCheck:
+            checks.append(1)
+            local.threads["1"] = Thread("t3", "x", waiting_since=now().isoformat())
+            local.stop_requested = len(checks) == 2
+            return LastCheck(now().isoformat(), "working on #1", [])
+
+        monkeypatch.setattr(work_queue, "recorded_check", check)
+        monkeypatch.setattr(work_queue, "WAITING_CHECK", timedelta(milliseconds=20))
+        monkeypatch.setattr(work_queue, "POLL_SECONDS", 0.01)
+        work_queue.keep_checking(path, tmp_path, timedelta(hours=1))
+        assert len(checks) == 2
 
     def test_one_queue_per_repo(self, path: Path) -> None:
         assert not running(path)

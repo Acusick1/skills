@@ -89,7 +89,8 @@ def text_at(data: Any, *keys: str) -> str:
 class T3Code:
     settings: Settings
 
-    ACTIVE = frozenset({"preparing", "queued", "starting", "running"})
+    # `waiting` is a thread waiting for its own background work, not for a person.
+    ACTIVE = frozenset({"preparing", "queued", "starting", "running", "waiting"})
 
     def open(self, title: str, prompt: str) -> str:
         command = ["t3", "thread", "start", self.settings.repo, prompt]
@@ -106,8 +107,9 @@ class T3Code:
             if "no longer available" in str(error):
                 return Activity.STOPPED
             raise
-        status = text_at(parsed(output), "thread", "status")
-        if status == "waiting":
+        found = parsed(output)
+        status = text_at(found, "thread", "status")
+        if found["thread"].get("pendingRequestCount"):
             return Activity.WAITING
         return Activity.ACTIVE if status in self.ACTIVE else Activity.STOPPED
 

@@ -141,3 +141,31 @@ class TestOrigin:
         args = ticket.parser().parse_args(["--repo", str(tmp_path), "start", "1"])
         with pytest.raises(RuntimeError, match="set-default me/repo"):
             ticket.run(args)
+
+
+class TestDeletedComments:
+    @pytest.mark.parametrize("command", ["handoff", "park"])
+    def test_a_replacement_that_was_not_recorded_is_found_again(
+        self, tickets: Tickets, github: FakeGitHub, store: ClaimStore,
+        monkeypatch: pytest.MonkeyPatch, command: str,
+    ) -> None:  # fmt: skip
+        github.add(1)
+        token = tickets.start(1)["token"]
+        getattr(tickets, command)(1, token, "first")
+        if command == "park":
+            token = tickets.start(1)["token"]
+        github.all_comments[1].clear()
+        update = store.update
+
+        def unrecorded(issue: int, token: str, change: Callable[[Claim], Claim]):
+            claim = store.held(issue, token).claim
+            if change(claim) != claim:
+                raise RuntimeError("push failed")
+            return update(issue, token, change)
+
+        with monkeypatch.context() as broken:
+            broken.setattr(store, "update", unrecorded)
+            with pytest.raises(RuntimeError):
+                getattr(tickets, command)(1, token, "second")
+        getattr(tickets, command)(1, token, "second")
+        assert len(github.comments(1)) == 1

@@ -38,6 +38,7 @@ class Thread:
     quiet_since: str | None = None
     unseen: bool = False
     waiting_since: str | None = None
+    token: str | None = None
 
 
 @dataclass

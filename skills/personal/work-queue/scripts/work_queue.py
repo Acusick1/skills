@@ -26,12 +26,13 @@ from config import (
 )
 from config import state_path as path_for
 from github import GitHub, origin_name
-from picker import Paused, Queue, Start, Working
+from picker import WAITING_CHECK, Paused, Queue, Start, Working
 from ticket import Tickets, Tracker
 from tools import TOOLS, MayHaveOpened, tool_for
 
 RECENT = 10
 POLL_SECONDS = 1
+STOP_SECONDS = 10
 
 
 def check(local: LocalState, store: ClaimStore, github: Tracker, log: list[str]) -> str:
@@ -48,17 +49,13 @@ def check(local: LocalState, store: ClaimStore, github: Tracker, log: list[str])
         close=lambda t: tool_for(settings, t.tool).close(t.id),
     )
     only = set(settings.issues) if settings.issues is not None else None
-    match queue.next(settings.merge, only, settings.label):
-        case Start() as ticket:
-            summary = open_thread(local, settings, Tickets(store, github), ticket)
-        case Working(issues):
-            summary = "working on " + ", ".join(f"#{n}" for n in issues)
-        case Paused():
-            summary = "paused"
-            record_change(local, summary)
-        case _:
-            summary = "nothing to start"
-            record_change(local, summary)
+    outcome = queue.next(settings.merge, only, settings.label)
+    if isinstance(outcome, Start):
+        return open_thread(local, settings, Tickets(store, github), outcome)
+    if isinstance(outcome, Working):
+        return "working on " + ", ".join(f"#{n}" for n in outcome.issues)
+    summary = "paused" if isinstance(outcome, Paused) else "nothing to start"
+    record_change(local, summary)
     return summary
 
 
@@ -101,7 +98,9 @@ def open_thread(
             held = tickets.store.held(ticket.issue, ticket.token)
             tickets.restore(ticket.issue, held)
         raise
-    local.threads[str(ticket.issue)] = Thread(settings.tool, thread, settings.merge)
+    local.threads[str(ticket.issue)] = Thread(
+        settings.tool, thread, settings.merge, token=ticket.token
+    )
     started = f"#{ticket.issue} started: {tool_for(settings).where(thread)}"
     local.record(started)
     return started
@@ -151,12 +150,13 @@ def keep_checking(path: Path, repo: Path, every: timedelta) -> None:
             seen = local.events[-1].id if local.events else 0
             last = recorded_check(local, repo)
             new = [e for e in local.events if e.id > seen]
+            waiting = any(t.waiting_since for t in local.threads.values())
         for event in new:
             print(line_for(event), flush=True)
         if first and not new:
             print(described(last), flush=True)
         first = False
-        due = now() + every
+        due = now() + (min(every, WAITING_CHECK) if waiting else every)
         while now() < due:
             time.sleep(POLL_SECONDS)
             if LocalState.from_json(path.read_text()).stop_requested:
@@ -248,6 +248,13 @@ def stop(name: str) -> str:
         return f"no queue is running for {name}"
     with local_state(path) as local:
         local.stop_requested = True
+    # So that `start` can follow at once.
+    for _ in range(STOP_SECONDS * 5):
+        if not running(path):
+            break
+        time.sleep(0.2)
+    else:
+        return f"asked the queue for {name} to stop; it is still ending"
     return f"stopped checking {name}; open threads carry on"
 
 
@@ -315,15 +322,14 @@ def main() -> int:
     try:
         repo = repo_root(args.repo)
         name = origin_name(repo)
-        match args.command:
-            case "start":
-                start(args, repo, name)
-            case "watch":
-                watch(name)
-            case "status":
-                output = status(name)
-            case _:
-                output = stop(name)
+        if args.command == "start":
+            start(args, repo, name)
+        elif args.command == "watch":
+            watch(name)
+        elif args.command == "status":
+            output = status(name)
+        else:
+            output = stop(name)
     except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

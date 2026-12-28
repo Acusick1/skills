@@ -52,7 +52,8 @@ def new_token() -> str:
 class Claim:
     """`seen_comment` and `handled_review` mark what the last thread had read, so
     anything newer still needs an agent. A ticket whose thread stopped also waits
-    for a comment after `restart_after`. `previous` is what a release restores."""
+    for a comment after `restart_after`. `previous` is what a release restores.
+    `was_unassigned` means that whoever is assigned now was assigned by the work."""
 
     state: State
     token: str
@@ -66,6 +67,7 @@ class Claim:
     told_comment: int | None = None
     handled_review: datetime | None = None
     pr: str | None = None
+    was_unassigned: bool = False
     previous: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:

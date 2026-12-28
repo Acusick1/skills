@@ -91,7 +91,7 @@ def origin_name(repo: Path) -> str:
     )
     if result.returncode:
         raise RuntimeError(f"git remote: {result.stderr.strip()}")
-    url = result.stdout.strip().removesuffix(".git")
+    url = result.stdout.strip().removesuffix("/").removesuffix(".git")
     return "/".join(url.replace(":", "/").split("/")[-2:])
 
 
@@ -150,7 +150,8 @@ class GitHub:
         if self.name.lower() != origin.lower():
             raise RuntimeError(
                 f"gh uses {self.name} but origin is {origin}; "
-                f"run `gh repo set-default {origin}`"
+                f"run `gh repo set-default {origin}`, or if the repo was renamed, "
+                "update origin with `git remote set-url`"
             )
 
     @property

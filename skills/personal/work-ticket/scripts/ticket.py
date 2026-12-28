@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
+import supported  # noqa: F401
 from claims import (
     HELD,
     Claim,
@@ -108,6 +109,9 @@ class Tickets:
             restart_after=None,
             told_comment=latest,
             handled_review=pr.changes_requested_at if pr else None,
+            was_unassigned=base.was_unassigned
+            if base and base.state is State.RUNNING
+            else not details.assignees,
             previous=origin.to_dict() if origin else None,
         )
         if token:
@@ -161,22 +165,25 @@ class Tickets:
         text = checked(body)
         claim = self.store.update(issue, token, lambda c: c).claim
         text = f"**Agent handoff** (held by {claim.holder})\n\n{text}"
-        # Posting can succeed when recording it fails, so look before posting.
-        comment = claim.handoff_comment or next(
-            (
-                c.id
-                for c in self.github.comments(issue)
-                if c.author == self.github.login
-                and c.body.startswith(f"{AGENT_MARKER}\n**Agent handoff**")
-            ),
-            None,
+        comment = self._edit_or_post(
+            issue,
+            claim.handoff_comment,
+            text,
+            lambda c: c.body.startswith(f"{AGENT_MARKER}\n**Agent handoff**"),
         )
-        comment = self._edit_or_post(issue, comment, text)
         if comment == claim.handoff_comment:
             return
         self.store.update(issue, token, lambda c: replace(c, handoff_comment=comment))
 
-    def _edit_or_post(self, issue: int, comment: int | None, text: str) -> int:
+    def _edit_or_post(
+        self,
+        issue: int,
+        comment: int | None,
+        text: str,
+        same: Callable[[Comment], bool],
+    ) -> int:
+        """`same` recognises the comment when its id is not known: posting can
+        succeed when recording it fails, so look before posting."""
         if comment:
             try:
                 self.github.edit_comment(comment, text)
@@ -184,6 +191,11 @@ class Tickets:
                 pass
             else:
                 return comment
+        for c in self.github.comments(issue):
+            if c.author == self.github.login and same(c):
+                if c.body.strip() != f"{AGENT_MARKER}\n{text}":
+                    self.github.edit_comment(c.id, text)
+                return c.id
         return self.github.post_comment(issue, text)
 
     def park(
@@ -207,17 +219,14 @@ class Tickets:
         self.github.set_labels(
             self.github.issue(issue), "needs-info", {"ready-for-agent"}
         )
-        if text and question and not new:
-            question = self._edit_or_post(issue, question, text)
-        elif text:
-            posted = (
-                c.id
-                for c in self.github.comments(issue)
-                if c.id > max(claim.seen_comment, claim.restart_after or 0)
-                and c.author == self.github.login
-                and c.body.strip() == f"{AGENT_MARKER}\n{text}"
+        if text:
+            since = max(claim.seen_comment, claim.restart_after or 0)
+            question = self._edit_or_post(
+                issue,
+                None if new else question,
+                text,
+                lambda c: c.id > since and c.body.strip() == f"{AGENT_MARKER}\n{text}",
             )
-            question = next(posted, None) or self.github.post_comment(issue, text)
         self.store.update(
             issue,
             token,
@@ -255,10 +264,9 @@ class Tickets:
         stored = self.store.held(issue, token)
         if stored.claim.state is State.RUNNING:
             details = self.github.issue(issue)
-            # A queue takes a new ticket only while it is unassigned, so the thread
-            # made this assignment. Left behind, it would hide the ticket for good.
+            # Left behind, the work's own assignment would hide the ticket for good.
             mine = {self.github.login} & details.assignees
-            if stored.claim.instance is None:
+            if not stored.claim.was_unassigned:
                 mine = set()
             freed = replace(details, assignees=details.assignees - mine)
             if stored.claim.previous or not unavailable(self.github, freed):
@@ -338,19 +346,18 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     github = GitHub(args.repo)
     github.require_origin()
     tickets = Tickets(store, github)
-    match args.command:
-        case "start":
-            return tickets.start(args.issue, args.token, args.takeover)
-        case "verify":
-            return tickets.verify(args.issue, args.token)
-        case "handoff":
-            tickets.handoff(args.issue, args.token, body_from(args.body_file) or "")
-        case "park":
-            tickets.park(args.issue, args.token, body_from(args.body_file), args.new)
-        case "finish":
-            tickets.finish(args.issue, args.token, args.pr)
-        case "release":
-            tickets.release(args.issue, args.token)
+    if args.command == "start":
+        return tickets.start(args.issue, args.token, args.takeover)
+    if args.command == "verify":
+        return tickets.verify(args.issue, args.token)
+    if args.command == "handoff":
+        tickets.handoff(args.issue, args.token, body_from(args.body_file) or "")
+    elif args.command == "park":
+        tickets.park(args.issue, args.token, body_from(args.body_file), args.new)
+    elif args.command == "finish":
+        tickets.finish(args.issue, args.token, args.pr)
+    elif args.command == "release":
+        tickets.release(args.issue, args.token)
     return {"result": "ok"}
 
 
