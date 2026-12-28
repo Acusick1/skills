@@ -1,19 +1,17 @@
 ---
 name: status-update
-description: Report the state of a repo's agent work queue, or the result of a `backlog` run, in chat and optionally to a Slack channel. Use when the user asks for a status update, standup, progress report or "what's going on?", wants it posted to Slack, or when `backlog` hands over a run report.
+description: Report the state of a repo's agent work queue in chat and optionally to a Slack channel. Use when the user asks for a status update, standup, progress report or "what's going on?", or wants it posted to Slack.
 ---
 
 # Status update
 
-Builds one update from the tracker and GitHub, and changes nothing on either. It needs a repo set up with `/onboard-repo`.
+Builds one update from the tracker and GitHub, and changes nothing on either. It needs a repo set up with `/onboard-repo`, and `gitleaks` on this computer to post to Slack.
 
 Read `docs/agents/issue-tracker.md` and `docs/agents/triage-labels.md` from the default branch (`git show origin/<default>:docs/agents/issue-tracker.md`; the local checkout may be on another branch). The **bold** tracker operations below are defined in the tracker file's `## Agent work` section. `triage-labels.md` gives the repo's own names for `ready-for-agent` and `needs-info`.
 
 ## 1. Build the update
 
-**From a run report** passed by `backlog`: use it as given, and group its issues by outcome.
-
-**Otherwise**, gather the state of the queue, narrowed to any project or label the user names. Put each issue in the first group it fits:
+Gather the state of the queue, narrowed to any project or label the user names. Put each issue in the first group it fits:
 
 1. **Waiting on a person**: **Open** issues labelled `needs-info`, each with what it waits for, from its comments, in one line.
 2. **Ready for review**: issues with a **Linked PR** that is open and not a draft.
@@ -31,4 +29,4 @@ Keep the order above, so what needs a person comes first. One line per issue: it
 
 Reply in chat with the update.
 
-When the user asks for Slack, or a run report arrives and the repo has an updates channel, also post it with the Slack MCP server's send-message tool. The channel is the one the user names, or the one in `docs/agents/updates.md` on the default branch. The post goes out as the person running the session, and being asked for it is the authorisation. Write it as one message in Slack `mrkdwn` (`*bold*`, `<url|text>` links), under a one-line headline such as "Agent queue: 2 PRs to review, 1 question waiting", and add the message link to your chat reply.
+When the user asks for Slack, also post it with the Slack MCP server's send-message tool. The channel is the one the user names, or the one in `docs/agents/updates.md` on the default branch. The post goes out as the person running the session, and being asked for it is the authorisation. Write it as one message in Slack `mrkdwn` (`*bold*`, `<url|text>` links), under a one-line headline such as "Agent queue: 2 PRs to review, 1 question waiting", **Scan** it before sending, and add the message link to your chat reply.

@@ -37,7 +37,7 @@ Done when you hold a token and no old worktree remains.
 
 ## 2. Work it
 
-Call the Skill tool with `issue-to-pr`, passing `<n>`, and follow it in this conversation, with these additions:
+Call the Skill tool with `issue-to-pr`, passing `<n>` and saying that you hold its claim, so any branch it has is yours to resume, and follow it in this conversation, with these additions:
 
 - **`replies`** from `start` are people's answers to the open question: use them as `issue-to-pr`'s **Answers**. If they do not settle it, go straight to "Park" without a comment.
 - **`changes_requested`** means a reviewer sent the pull request back. Read its reviews and inline comments from people with access to the repo, and treat them as part of the spec.

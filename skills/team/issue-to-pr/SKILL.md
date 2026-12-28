@@ -7,11 +7,13 @@ description: Take one named ready-for-agent issue to a reviewed, CI-green pull r
 
 Takes one issue from the tracker to a pull request that is ready to merge. It owns that issue, its branch, its worktree and its PR. Choosing issues, sharing them between agents and merging belong to `backlog` or a person.
 
-It needs a repo set up with `/onboard-repo`, with CI that runs on pull requests.
+It needs a repo set up with `/onboard-repo`, with CI that runs on pull requests, and `gitleaks` on this computer.
 
 ## The tracker
 
 Read `docs/agents/issue-tracker.md` and `docs/agents/triage-labels.md` from the default branch (`git show origin/<default>:docs/agents/issue-tracker.md`; the local checkout may be on another branch). The **bold** tracker operations below (**Read for the gate**, **Claim**, **Branch**, **Park** and the rest) are defined in the tracker file, mostly in its `## Agent work` section. `triage-labels.md` gives the repo's own names for `ready-for-agent` and `needs-info`.
+
+**Scan** everything you post: comments, PR titles and PR bodies.
 
 ## Decisions
 
@@ -26,23 +28,25 @@ Ask a person on the issue, where anyone on the team can answer: stop as in "Stop
 - The issue is **Open** and labelled `ready-for-agent`.
 - The **Assignee check** says it is free, or yours.
 - No blocker is **Open**.
-- None of its **Linked PRs** is open, except a draft on a **Branch** of this issue (a resume).
+- No **Branch** of this issue is on the remote, and none of its **Linked PRs** is open, except when you **resume**. You resume when a calling skill claimed the branch for you, when you just unparked the issue, or when the user asks you to. Its PR, if it has one, is then a draft on that branch.
 - It states acceptance criteria or a testable outcome.
 
 If any fails, stop and report which, changing nothing on the tracker. Otherwise **Claim** it.
 
-A **Branch** of this issue on the remote is this skill's own stopped work: **resume** it. Read the draft PR's body and the issue's **Answers** for what is already done and decided.
+When resuming, read the draft PR's body, its reviews by people with write access, and the issue's **Answers**, for what is already done, asked for and decided. A newly claimed branch holds only an empty claim commit.
 
 ## 2. Branch and draft PR
 
 `<branch>` is the issue's **Branch** name, or the existing one when resuming, and `<dir>` is that name with `/` replaced by `-`. After `git fetch origin`:
 
 - **New work**: `git worktree add --no-track -b <branch> <repo>/worktrees/<dir> origin/<default>`, then `git push -u origin <branch>` (a tracking branch would push to the default branch).
-- **Resuming**: `git worktree add -B <branch> <repo>/worktrees/<dir> origin/<branch>` (this resets any stale local copy).
+- **Resuming**: remove any worktree this computer still has for the branch, then `git worktree add -B <branch> <repo>/worktrees/<dir> origin/<branch>` (this resets any stale local copy). Merge `origin/<default>` into it.
 
 Set the worktree up as the repo's docs say, commit hooks included.
 
 Make the first commit as soon as there is real work, push, and open a **draft** PR whose body starts with the **PR link line**, so the tracker shows the issue in progress. A resumed branch keeps the draft it has.
+
+Add commits and never rewrite pushed ones. Run `git push origin <branch>` before each write to the issue or the PR, even with nothing new to push: if it is refused because the remote branch has moved, another agent has taken the issue over. Then remove the worktree, report that and stop, leaving the issue and PR to them.
 
 ## 3. Implement
 
