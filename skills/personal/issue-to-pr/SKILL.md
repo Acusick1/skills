@@ -1,6 +1,6 @@
 ---
 name: issue-to-pr
-description: Take one named ready-for-agent issue to a reviewed, CI-green pull request. Use when the user or a calling skill gives a specific issue number to implement through to a PR, or to resume one stopped earlier.
+description: Take one named ready-for-agent issue to a reviewed, CI-green pull request. Use when the user or a calling skill gives a specific issue (`#12`, `OPT-12`) to implement through to a PR, or to resume one stopped earlier.
 ---
 
 # Issue to PR
@@ -14,6 +14,10 @@ A decision is the user's only when nothing an agent can reach settles it: not th
 Bring a user decision back to the user: ask in this conversation, with the options and your recommendation, wait for the answer, record it on the PR, and continue. If you are a subagent, return the question to your caller and stop until you are resumed with the answer.
 
 The issue tracker, triage labels and PR conventions are in `docs/agents/` on the default branch (`git show origin/<default>:docs/agents/issue-tracker.md`; the local checkout may be on another branch). If they are missing, stop and say the repo needs onboarding.
+
+If `issue-tracker.md` has an `## Agent work` section, the repo may not use GitHub Issues. Its operations then replace every `gh issue` command, `issue-<n>-*` branch name and issue link line below, and `<n>` is the ticket's id as the tracker writes it.
+
+If the repo also has `docs/agents/backlog.md`, other people's agents share its tickets. Unless the `backlog` skill called you, call the Skill tool with `backlog` to work the ticket, and let it call you back: it makes sure nobody else has the ticket. When it calls you, it has already claimed the ticket, so skip the claim in step 1 and treat the branch it names as a resume.
 
 For a plan of several dependent tickets on one integration branch, use `implement-spec` instead.
 

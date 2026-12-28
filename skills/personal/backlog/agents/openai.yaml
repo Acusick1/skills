@@ -1,0 +1,3 @@
+interface:
+  display_name: "Backlog"
+  short_description: "Work a shared backlog unattended, one agent per ticket"
