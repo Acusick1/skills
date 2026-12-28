@@ -28,6 +28,23 @@ def claim(where: Path, *args: str) -> int:
     return process.returncode
 
 
+def claimed(where: Path, *args: str) -> str:
+    """Claims, and returns the claim commit it prints."""
+    process = start(where, *args)
+    out, _ = process.communicate()
+    assert process.returncode == 0
+    return out.decode().strip()
+
+
+def holder(where: Path) -> str:
+    """The "Still yours?" check of issue-to-pr."""
+    git(where, "fetch", "-q", "origin", BRANCH)
+    return git(
+        where, "log", "-1", "--first-parent", "--format=%H",
+        f"--grep=^chore: [a-z]* {BRANCH}$", f"origin/{BRANCH}",
+    )
+
+
 def race(clones: list[Path], *args: str) -> list[int]:
     processes = [start(clone, *args) for clone in clones]
     for process in processes:
@@ -37,6 +54,7 @@ def race(clones: list[Path], *args: str) -> list[int]:
 
 @pytest.fixture
 def clones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
     # One identity and one clock: only the token tells the claims apart.
     for role in ("AUTHOR", "COMMITTER"):
         monkeypatch.setenv(f"GIT_{role}_NAME", "Someone")
@@ -108,11 +126,47 @@ def test_the_previous_holder_cannot_push_after_a_takeover(clones):
     tip(first)
     git(first, "checkout", "-q", "-B", BRANCH, f"origin/{BRANCH}")
     assert claim(second, "takeover", BRANCH, tip(second)) == 0
-    # Refused with nothing new to push too, so a push doubles as an ownership check.
-    for _ in range(2):
-        with pytest.raises(subprocess.CalledProcessError):
-            git(first, "push", "origin", BRANCH)
-        git(first, "commit", "-q", "--allow-empty", "-m", "late work")
+    git(first, "commit", "-q", "--allow-empty", "-m", "late work")
+    with pytest.raises(subprocess.CalledProcessError):
+        git(first, "push", "origin", BRANCH)
+
+
+@pytest.mark.parametrize("taker", [0, 1], ids=["same computer", "another computer"])
+def test_the_holder_is_whoever_claimed_last(clones, taker):
+    mine = claimed(clones[0], "claim", BRANCH, "origin/main")
+    assert holder(clones[0]) == mine
+    theirs = claimed(clones[taker], "takeover", BRANCH, tip(clones[taker]))
+    assert holder(clones[0]) == theirs != mine
+
+
+def test_the_holder_survives_work_and_a_merge_from_the_default_branch(clones):
+    first, second, *_ = clones
+    mine = claimed(first, "claim", BRANCH, "origin/main")
+    git(second, "checkout", "-q", "-B", "main", "origin/main")
+    git(second, "commit", "-q", "--allow-empty", "-m", "chore: claim issue-8-agent")
+    git(second, "push", "-q", "origin", "main")
+    tip(first)
+    git(first, "checkout", "-q", "-B", BRANCH, f"origin/{BRANCH}")
+    git(first, "commit", "-q", "--allow-empty", "-m", "work")
+    git(first, "merge", "-q", "--no-edit", "origin/main")
+    git(first, "push", "-q", "origin", BRANCH)
+    assert holder(first) == mine
+
+
+def test_nobody_holds_a_deleted_branch(clones):
+    claimed(clones[0], "claim", BRANCH, "origin/main")
+    holder(clones[0])
+    git(clones[1], "push", "-q", "origin", f":{BRANCH}")
+    with pytest.raises(subprocess.CalledProcessError):
+        holder(clones[0])
+
+
+def test_a_pre_push_hook_cannot_block_a_claim(clones):
+    hook = clones[0] / ".git" / "hooks" / "pre-push"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    assert claim(clones[0], "claim", BRANCH, "origin/main") == 0
 
 
 def test_a_takeover_keeps_the_work_and_is_countable(clones):

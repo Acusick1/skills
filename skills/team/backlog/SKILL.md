@@ -16,18 +16,20 @@ It needs a repo set up with `/onboard-repo`, and `gh`, `gitleaks` and the tracke
 
 ## Shared state
 
+Run `gh auth status` and `gitleaks version`, and stop with a report if either fails: an agent that can't post can't say why it stopped.
+
 Run `git fetch origin`, then read `issue-tracker.md`, `triage-labels.md` and `backlog.yaml` in `docs/agents/` from the default branch (`git show origin/<default>:docs/agents/backlog.yaml`). The **bold** operations below are defined in the tracker file, mostly in its `## Agent work` section. `triage-labels.md` gives the repo's own names for `ready-for-agent` and `needs-info`.
 
-- **The branch is the lock.** Whoever last pushed a claim to the issue's **Branch** has the issue. The assignee shows people who that is.
+- **The branch is the lock.** A claim is an empty commit on the issue's **Branch**, with the subject `chore: claim <branch>`, `chore: resume <branch>` or `chore: takeover <branch>`. Whoever pushed the newest one has the issue. The assignee shows people who that is.
 - **Last activity** is the later of two times: the date of the branch's last commit (`git log -1 --format=%cI origin/<branch>`), and the last edit of any comment on the issue that starts with `**Agent:**`.
 
 An issue can be taken when it fits one of these:
 
 | State | Fits when |
 | --- | --- |
-| **Quiet** | labelled `ready-for-agent`, has a **Branch**, and its last activity is older than `takeover_after`. It has no merged **Linked PR**, and none ready for review unless its handoff says `Merge: yes`. |
-| **Answered** | labelled `needs-info`, has a **Branch**, and has an **Answer** newer than its last activity. |
-| **New** | labelled `ready-for-agent`, with no **Branch**, no **Open** blocker, and no open or merged **Linked PR**. The **Assignee check** says it is free, or, for `work`, yours. |
+| **Quiet** | labelled `ready-for-agent`, has a **Branch** with a claim, and its last activity is older than `takeover_after`. Its newest **Linked PR**, if any, is an open draft, or is ready for review with `Merge: yes` in the handoff. |
+| **Answered** | labelled `needs-info`, has a **Branch** with a claim, and has an **Answer** posted after both the branch's last commit and the newest `**Agent:**` comment. |
+| **New** | labelled `ready-for-agent`, with no **Branch**, no **Open** blocker and no **Linked PR**. The **Assignee check** says it is free, or, for `work`, yours. |
 
 Everything else is in someone's hands: an agent's, a reviewer's or the person's who was asked.
 
@@ -42,7 +44,7 @@ Everything else is in someone's hands: an agent's, a reviewer's or the person's 
 
    The maximum is a safety limit and never a target. It counts the issues assigned to you that have a branch and are not quiet, parked or ready for review. Take quiet and answered issues before new ones.
 3. Start one background agent per issue, each with a fresh context and able to start subagents of its own. Its prompt is `Use the backlog skill: work <id>.`, with this run's `merge` or `no merge` added if it had one, and the repo's path.
-4. Report in a few lines: what you started, and which quiet or answered issues you left, and why, and any issue still open after its PR merged. Then end the check without waiting for the workers.
+4. Report in a few lines: what you started, which quiet or answered issues you left and why, and any issue still open after its PR was merged or closed. Then end the check without waiting for the workers.
 
 ## Work
 
@@ -58,15 +60,15 @@ Run the claim from the repo, using the commit you judged the state by:
 | **Answered** | `<this skill's directory>/scripts/claim.sh resume <branch> <tip sha>` |
 | **Quiet** | `<this skill's directory>/scripts/claim.sh takeover <branch> <tip sha>` |
 
-Exit 0 means the issue is yours. On anything else, stop, leaving the tracker as it is.
+Exit 0 means the issue is yours, and the command prints your **claim commit**: keep it for the whole run. On anything else, stop, leaving the tracker as it is.
 
-Then remove any worktree this computer still has for the branch, and run `git fetch origin && git branch -f <branch> origin/<branch>`.
+After a resume, **Unpark** the issue, then **Claim** it.
 
-After a takeover, count the branch's takeovers: `git log --oneline --grep='^chore: takeover ' origin/<default>..origin/<branch>`. When the count is a multiple of three, **Park** the issue: say that agents keep stopping on it, where the handoff says they got to, and that a reply lets an agent try again. Then stop. Otherwise, **Take over** the assignment.
+After a takeover, `git fetch origin` and count the branch's takeovers: `git log --oneline --grep='^chore: takeover ' origin/<default>..origin/<branch>`. When the count is a multiple of three, **Park** the issue: say that agents keep stopping on it, where the handoff says they got to, and that a reply lets an agent try again. Then stop. Otherwise, **Take over** the assignment.
 
 ### 2. Do the work
 
-The rule in `issue-to-pr` to push before every write to the issue or PR covers everything you write from here on, so an agent that has lost the issue finds out before it changes anything.
+From here on, make the "Still yours?" check in `issue-to-pr` before everything you write to the issue or PR, merging included.
 
 Write the **Handoff**, and keep it good enough for a stranger to finish from:
 
@@ -87,22 +89,24 @@ Its `Merge` line is the first of these that fits:
 - `yes`: this run says `merge`, the handoff already says yes, or `merge.default` is true.
 - `not asked`.
 
-An issue whose PR is already ready goes straight to step 3. For any other, call the Skill tool with `issue-to-pr`, giving it the issue and saying that you claimed its branch. Follow it here, and update the handoff after each of its steps, after each review round, before it parks the issue, and often enough that `takeover_after` never passes without an edit.
+An issue whose PR is already ready, with no **Answer** posted since that asks for a change, goes straight to step 3. For any other, turn a ready PR back into a draft (`gh pr ready <pr> --undo`), then call the Skill tool with `issue-to-pr`, giving it the issue and your claim commit. Follow it here, and update the handoff after each of its steps, after each review round, before it parks the issue, and often enough that `takeover_after` never passes without an edit.
 
 If it stops while the issue is **Open**, still yours and not parked, **Park** the issue with the reason it gave.
 
+Parking ends the run: report and stop, writing nothing more to the issue.
+
 ### 3. Finish
 
-Update the handoff. Unless it says `Merge: yes`, a person merges: report the PR link and stop.
+Update the handoff. Unless it says `Merge: yes`, a person merges: put under `Next` that turning the PR back into a draft sends it back to the agents, report the PR link and stop.
 
 To merge:
 
 1. Read `backlog.yaml` and the issue again, and work out the `Merge` line afresh. Go on only if it is still `yes`.
-2. If the branch conflicts with the default branch, turn the PR back into a draft (`gh pr ready <pr> --undo`) and repeat step 2, so the resolved code gets CI and a review.
-3. Check that CI is green on the PR's last commit and that this commit is the one you pushed. Then run `gh pr merge <pr> --match-head-commit <sha>` with a method the repo allows, preferring `--squash`.
+2. Wait for CI on the PR's last commit, `<sha>`. If it fails, or the branch conflicts with the default branch, turn the PR back into a draft and repeat step 2, so the fix gets CI and a review.
+3. Run `gh pr merge <pr> --match-head-commit <sha>` with a method the repo allows, preferring `--squash`.
 4. If GitHub refuses the merge, **Park** the issue with GitHub's reason. Approvals and exceptions to the repo's rules come from people only.
 
-Update the handoff and report the result.
+Report the result.
 
 ## Run it unattended
 
