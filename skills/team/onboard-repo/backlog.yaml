@@ -1,0 +1,5 @@
+merge:
+  allow: true          # false: agents never merge here, whatever a run asks
+  default: false       # what happens when a run doesn't say
+takeover_after: 2h     # no push or agent comment for this long
+traces: null           # address of the shared store, for people who opt in

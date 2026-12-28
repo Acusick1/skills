@@ -45,6 +45,9 @@
     "./skills/productivity/teach",
     "./skills/productivity/to-questionnaire",
     "./skills/productivity/wait-what",
-    "./skills/productivity/writing-for-agents"
+    "./skills/productivity/writing-for-agents",
+    "./skills/team/onboard-repo",
+    "./skills/team/issue-to-pr",
+    "./skills/team/status-update"
   ]
 }

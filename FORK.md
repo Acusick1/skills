@@ -12,7 +12,13 @@ Symlinks every skill outside `deprecated/`, `misc/` and `in-progress/` into `~/.
 
 ## Own skills
 
-Own skills live in `skills/personal/`, and reusable prompt text in `skills/prompts/` (see its README for adding one). Upstream files are edited only when a change cannot live in a separate skill, so upstream merges stay clean.
+Own skills live in three folders:
+
+- `skills/team/`: skills any repo or team can use unchanged. They ship in the plugin beside the upstream skills they rely on, and the folder copies to another fork whole (see [its README](./skills/team/README.md)).
+- `skills/personal/`: skills for this fork only, linked locally and not shipped.
+- `skills/prompts/`: reusable prompt text, linked locally and not shipped (see [its README](./skills/prompts/README.md) for adding one).
+
+Upstream files are edited only when a change cannot live in a separate skill, so upstream merges stay clean.
 
 ## Taking upstream changes
 
