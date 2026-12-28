@@ -13,11 +13,11 @@ Refer to an issue by its identifier, such as `<TEAM_KEY>-12`. `RetrieveEntities`
   {"Issue": {
     "identifier": true, "title": true, "url": true, "description": true,
     "status": true, "statusType": true, "labels": true, "assignee": true,
-    "gitBranchName": true, "parentIssue": true, "subIssues": true,
+    "parentIssue": true, "subIssues": true,
     "pullRequests": {"select": {"url": true, "status": true, "sourceBranch": true}},
     "relations": {"select": {"relationType": true, "direction": true,
       "issue": {"select": {"identifier": true, "statusType": true}}}},
-    "comments": {"select": {"body": true, "author": true, "createdAt": true, "url": true,
+    "comments": {"select": {"id": true, "body": true, "author": true, "createdAt": true, "updatedAt": true, "url": true,
       "replies": {"select": {"body": true, "author": true, "createdAt": true}}}}
   }}
   ```
@@ -43,14 +43,18 @@ Used by `backlog`, `issue-to-pr` and `status-update`. `<id>` is the identifier i
 
 - **Open**: the status type is not `completed`, `canceled` or `duplicate`.
 - **Find ready work**: **List issues** with the conditions `"labels": {"$all": ["ready-for-agent"]}` and `"statusType": {"$not": ["completed", "canceled", "duplicate"]}`, sorted by identifier number with the lowest first.
+- **Find parked work**: the same with `"labels": {"$all": ["needs-info"]}`.
 - **Read for the gate**: **Read an issue**. Blockers are the issues in `relations` that block this one.
 - **Answers**: comments and replies from members of the workspace, leaving out those that start with `**Agent:**`. Agents post as the person running them, so that marker is what tells the two apart.
 - **Assignee check**: the issue is free if `assignee` is empty, and yours if it is you (`GetCurrentUser`).
-- **Branch**: the issue's `gitBranchName`, such as `<user>/<id>-short-title`. A branch belongs to the issue when `<id>-` starts its name or follows a `/`. Find one with `git ls-remote --heads origin | grep -E '(^|/)<id>-'`.
+- **Branch**: `<id>-agent`, the same for everyone, so that only one agent can create it. (Linear's own `gitBranchName` can hold the reader's username.) A branch belongs to the issue when `<id>-` starts its name or follows a `/`. Find one with `git ls-remote --heads origin | grep -E '(^|/)<id>-'`.
 - **Linked PRs**: `gh pr list --state all --limit 200 --json number,url,state,isDraft,headRefName --jq '.[] | select(.headRefName | test("(^|/)<id>-"))'`, plus the issue's `pullRequests`, which can be on any branch.
 - **PR link line**: `Fixes <identifier>`, on the first line of the PR body. Linear's GitHub integration links the PR to the issue and closes the issue on merge.
+- **Scan**: write the text to a file outside the repo and run `gitleaks stdin --verbose --redact < <file>`. Post it, from that file, only on exit 0. Otherwise take the secret out and scan again. Every comment, PR title and PR body goes through this first.
+- **Handoff**: the comment by a member of the workspace that starts with `**Agent:** Handoff` and was updated last. Write it with **Scan**, then `EditComment` with `comment: {"id": "<comment uuid>"}` and `body`. Linear lets people edit only their own comments, so when you have none on this issue, copy what still holds into a new one with **Comment on an issue**.
 - **Claim**: `UpdateIssue` with `assignee: {"id": "<your user uuid>"}`, adding `state: {"type": "started"}` unless the status type is already `started`. Then read the issue back: if the assignee is someone else, they got there first, so stop, changing nothing else.
-- **Park**: **Comment on an issue** with `**Agent:**` and the reason, then remove `ready-for-agent` and add `needs-info`. Keep the assignee and status, so the issue shows who stopped and where.
+- **Take over**: `UpdateIssue` with `assignee: {"id": "<your user uuid>"}`.
+- **Park**: **Scan** `**Agent:** <reason>`, post it with **Comment on an issue**, then remove `ready-for-agent` and add `needs-info`. Keep the assignee and status, so the issue shows who stopped and where.
 - **Unpark**: `UpdateIssue` to remove `needs-info`, add `ready-for-agent`, and set `assignee: null`, so anyone's agent can take it.
 
 ## Wayfinding operations

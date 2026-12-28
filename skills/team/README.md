@@ -1,6 +1,6 @@
 # Team
 
-Skills for a team that hands tracker issues to agents, each person on their own computer with the agent tool they prefer. They work with Linear or GitHub Issues, and with any agent tool that reads Agent Skills. `backlog`, which shares the issues out between people's agents, joins this folder next.
+Skills for a team that hands tracker issues to agents, each person on their own computer with the agent tool they prefer. They work with Linear or GitHub Issues, and with any agent tool that reads Agent Skills.
 
 ## User-invoked
 
@@ -8,10 +8,13 @@ Skills for a team that hands tracker issues to agents, each person on their own 
 
 ## Model-invoked
 
+- **[backlog](./backlog/SKILL.md)**: Share the ready issues between people's agents: pick, claim, hand to `issue-to-pr`, take over quiet ones, and merge where allowed.
 - **[issue-to-pr](./issue-to-pr/SKILL.md)**: Take one ready-for-agent issue to a reviewed, CI-green pull request, asking on the issue only for decisions no agent can settle.
-- **[status-update](./status-update/SKILL.md)**: Report the state of the agent queue, or a `backlog` run, in chat and optionally to a Slack channel.
+- **[status-update](./status-update/SKILL.md)**: Report the state of the agent queue in chat and optionally to a Slack channel.
 
 ## How they fit together
+
+A schedule on each person's computer runs `backlog`, which starts a worker per issue, and each worker runs `issue-to-pr`. An issue's branch is its lock, and one handoff comment on the issue lets anyone's agent continue it.
 
 `onboard-repo` writes a repo's own details to its `docs/agents/`, and the other skills read them there:
 

@@ -1,0 +1,3 @@
+interface:
+  display_name: "Backlog"
+  short_description: "Share a tracker's ready issues between people's agents"

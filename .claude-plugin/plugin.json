@@ -47,6 +47,7 @@
     "./skills/productivity/wait-what",
     "./skills/productivity/writing-for-agents",
     "./skills/team/onboard-repo",
+    "./skills/team/backlog",
     "./skills/team/issue-to-pr",
     "./skills/team/status-update"
   ]
