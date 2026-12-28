@@ -21,7 +21,7 @@ A decision is a person's only when nothing an agent can reach settles it: not th
 
 Ask a person on the issue, where anyone on the team can answer: stop as in "Stopping", with the question, its options and your recommendation as the reason. One of the **Answers** posted after the question settles it. When the user answers in this conversation instead, record the answer with **Comment on an issue**, **Unpark**, and start again from step 1.
 
-## 1. Check the gate, then claim
+## 1. Check the gate
 
 **Read for the gate**. When the issue was parked and its **Answers** settle the reason, **Unpark** it. Then continue only if all hold:
 
@@ -31,11 +31,11 @@ Ask a person on the issue, where anyone on the team can answer: stop as in "Stop
 - No **Branch** of this issue is on the remote, and none of its **Linked PRs** is open, except when you **resume**. You resume when a calling skill says the issue is yours, when you just unparked the issue, or when the user asks you to. Its PR, if it has one, is then a draft on that branch.
 - It states acceptance criteria or a testable outcome.
 
-If any fails, stop and report which, changing nothing on the tracker. Otherwise **Claim** it.
+If any fails, stop and report which, changing nothing on the tracker.
 
 When resuming, read the draft PR's body, its reviews by people with write access, and the issue's **Answers**, for what is already done, asked for and decided. A question they leave open goes back to the issue as in "Decisions". A newly claimed branch holds only an empty claim commit.
 
-## 2. Branch and draft PR
+## 2. Claim, branch and draft PR
 
 `<branch>` is the issue's **Branch** name, or the existing one when resuming, and `<dir>` is that name with `/` replaced by `-` and the time (`date +%s`) added, so that no two agents share a directory. After `git fetch origin`:
 
@@ -52,7 +52,9 @@ git rev-parse HEAD
 
 If the push is refused, someone else got there first: remove the worktree and stop, changing nothing on the tracker.
 
-When resuming, now merge `origin/<default>` into the branch.
+Then **Claim** the issue.
+
+When resuming, merge `origin/<default>` into the branch.
 
 Set the worktree up as the repo's docs say, commit hooks included.
 

@@ -16,7 +16,7 @@ It needs a repo set up with `/onboard-repo`, and `gh`, `gitleaks` and the tracke
 
 ## Shared state
 
-Run `gh auth status` and `gitleaks version`, and stop with a report if either fails: an agent that can't post can't say why it stopped.
+Run `gh auth status --active` and `gitleaks version`, and stop with a report if either fails: an agent that can't post can't say why it stopped.
 
 Run `git fetch origin`, then read `issue-tracker.md`, `triage-labels.md` and `backlog.yaml` in `docs/agents/` from the default branch (`git show origin/<default>:docs/agents/backlog.yaml`). The **bold** operations below are defined in the tracker file, mostly in its `## Agent work` section. `triage-labels.md` gives the repo's own names for `ready-for-agent` and `needs-info`.
 
@@ -29,7 +29,7 @@ An issue can be taken when it fits one of these:
 | --- | --- |
 | **Quiet** | labelled `ready-for-agent`, has a **Branch** with a claim, and its last activity is older than `takeover_after`. Its newest **Linked PR**, if any, is an open draft, or is ready for review with `Merge: yes` in the handoff. |
 | **Answered** | labelled `needs-info`, has a **Branch** with a claim, and has an **Answer** posted after both the branch's last commit and the newest `**Agent:**` comment. |
-| **New** | labelled `ready-for-agent`, with no **Branch**, no **Open** blocker and no **Linked PR**. The **Assignee check** says it is free, or, for `work`, yours. |
+| **New** | labelled `ready-for-agent`, with no **Branch**, no **Open** blocker, and no open or merged **Linked PR**. The **Assignee check** says it is free, or, for `work`, yours. |
 
 Everything else is in someone's hands: an agent's, a reviewer's or the person's who was asked.
 
@@ -68,7 +68,13 @@ After a takeover, `git fetch origin` and count the branch's takeovers: `git log 
 
 ### 2. Do the work
 
-From here on, make the "Still yours?" check in `issue-to-pr` before everything you write to the issue or PR, merging included.
+From here on, before everything you write to the issue or PR, merging included, check that this prints your claim commit:
+
+```bash
+git fetch origin <branch> && git log -1 --first-parent --format=%H --grep='^chore: [a-z]* <branch>$' origin/<branch>
+```
+
+Anything else means another agent has the issue: stop, leaving the branch, issue and PR to them.
 
 Write the **Handoff**, and keep it good enough for a stranger to finish from:
 
@@ -102,7 +108,7 @@ Update the handoff. Unless it says `Merge: yes`, a person merges: put under `Nex
 To merge:
 
 1. Read `backlog.yaml` and the issue again, and work out the `Merge` line afresh. Go on only if it is still `yes`.
-2. Wait for CI on the PR's last commit, `<sha>`. If it fails, or the branch conflicts with the default branch, turn the PR back into a draft and repeat step 2, so the fix gets CI and a review.
+2. Wait for CI on the PR's last commit, `<sha>`. If it fails, the branch conflicts with the default branch, or anything but claims was committed since the PR was marked ready, turn the PR back into a draft and repeat step 2, so what gets merged has had CI and a review.
 3. Run `gh pr merge <pr> --match-head-commit <sha>` with a method the repo allows, preferring `--squash`.
 4. If GitHub refuses the merge, **Park** the issue with GitHub's reason. Approvals and exceptions to the repo's rules come from people only.
 
