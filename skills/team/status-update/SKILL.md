@@ -5,7 +5,7 @@ description: Report the state of a repo's agent work queue in chat and optionall
 
 # Status update
 
-Builds one update from the tracker and GitHub, and changes nothing on either. It needs a repo set up with `/onboard-repo`, and `gitleaks` on this computer to post to Slack.
+Builds one update from the tracker and GitHub, and changes nothing on either. It needs a repo set up with `/onboard-repo`, and `betterleaks` on this computer to post to Slack.
 
 Read `docs/agents/issue-tracker.md` and `docs/agents/triage-labels.md` from the default branch (`git show origin/<default>:docs/agents/issue-tracker.md`; the local checkout may be on another branch). The **bold** tracker operations below are defined in the tracker file's `## Agent work` section. `triage-labels.md` gives the repo's own names for `ready-for-agent` and `needs-info`.
 

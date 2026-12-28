@@ -7,7 +7,7 @@ description: Take one named ready-for-agent issue to a reviewed, CI-green pull r
 
 Takes one issue from the tracker to a pull request that is ready to merge. It owns that issue, its branch, its worktree and its PR. Choosing issues, sharing them between agents and merging belong to `backlog` or a person.
 
-It needs a repo set up with `/onboard-repo`, with CI that runs on pull requests, and `gitleaks` on this computer.
+It needs a repo set up with `/onboard-repo`, with CI that runs on pull requests, and `betterleaks` on this computer.
 
 ## The tracker
 
