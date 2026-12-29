@@ -108,9 +108,10 @@ Update the handoff. Unless it says `Merge: yes`, a person merges: put under `Nex
 To merge:
 
 1. Read `backlog.yaml` and the issue again, and work out the `Merge` line afresh. Go on only if it is still `yes`.
-2. Wait for CI on the PR's last commit, `<sha>`. If it fails, the branch conflicts with the default branch, or anything but claims was committed since the PR was marked ready, turn the PR back into a draft and repeat step 2, so what gets merged has had CI and a review.
-3. Run `gh pr merge <pr> --match-head-commit <sha>` with a method the repo allows, preferring `--squash`.
-4. If GitHub refuses the merge, **Park** the issue with GitHub's reason. Approvals and exceptions to the repo's rules come from people only.
+2. If the branch is behind the default branch, bring it up to date with `gh pr update-branch <pr>`. Then wait for CI on the PR's last commit, `<sha>` (`gh pr view <pr> --json headRefOid`): once `gh pr checks <pr>` lists its checks, `gh pr checks <pr> --watch`.
+3. If CI fails, the branch conflicts with the default branch, or anything but claims and those updates was committed since the PR was marked ready, turn the PR back into a draft and go back to "Do the work", so what gets merged has had CI and a review.
+4. Run `gh pr merge <pr> --match-head-commit <sha>` with a method the repo allows, preferring `--squash`. If another PR merged first and this branch is behind again, start this list again.
+5. If GitHub refuses the merge for any other reason, **Park** the issue with that reason. Approvals and exceptions to the repo's rules come from people only.
 
 Report the result.
 
