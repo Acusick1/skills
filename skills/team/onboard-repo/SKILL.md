@@ -19,17 +19,19 @@ Read before changing anything:
 - Everything the setup skill's "1. Explore" lists.
 - The default branch, and whether `.gitignore` covers `worktrees/`.
 - Whether CI runs on pull requests.
-- In Linear: the workspace and the user's teams (`GetCurrentUser` with `select: {"organization": true, "teams": true}`).
+- In Linear: the workspace and the user's teams (`GetCurrentUser` with `select: {"organization": true, "teams": true}`), and any project, label or issues there that belong to this repo (`SearchEntities` with the repo's name).
+- Where the work is now: the newest open issues in GitHub and in Linear. An existing `docs/agents/issue-tracker.md` records an earlier choice, which may be out of date.
 
 ## 2. Ask
 
-One question at a time, recommended answer first, skipping any that exploration settled:
+Go through every recommendation below with the user, one question at a time. Put the recommended answer first, with the reason for it and what exploration found. Ask even when the answer looks settled, so the user sees each choice being made.
 
-1. **Tracker.** Recommend **Linear** when one of the user's teams tracks this repo's work, and **GitHub** Issues otherwise.
+1. **Tracker.** Recommend **Linear** when one of the user's teams tracks this repo's work, and **GitHub** Issues otherwise. When the existing docs name a different tracker from the one holding the newest work, say so.
 2. **Linear team** (Linear only): pick from the user's teams.
 3. **Narrowing** (Linear only): when the team's work spans several repos, the Linear project or issue label that marks this repo's issues.
 4. **Merging**: may agents merge PRs in this repo when the person starting a run asks them to? Recommend yes: a run that doesn't ask still leaves merging to a person. This sets `merge.allow`.
 5. **Updates channel**: an optional Slack channel for `status-update`. Recommend none. When the user names one, find it with the Slack MCP server's channel search and show its topic, so they can confirm it fits.
+6. **Traces**: the address of a shared OpenTelemetry store, where people can choose to send recordings of their agents' sessions for teammates to look into. Recommend the team's store when it has one, and none until then. Say that traces hold full session content, and that each person still opts in on their own computer. This sets `traces`.
 
 Use the five default triage labels and single-context domain docs without asking.
 
@@ -54,7 +56,7 @@ Follow the setup skill's "4. Write", with these files in place of its seed choic
   Write the real names and UUIDs. Leave the template's other lowercase placeholders, such as `<id>` and `<uuid>`: the skills fill those per issue.
 - **`docs/agents/issue-tracker.md`** for **GitHub**: the setup skill's `issue-tracker-github.md`, with "PRs as a request surface" left at **no** and this skill's [agent-work-github.md](./agent-work-github.md) inserted before its "Wayfinding operations".
 - **`docs/agents/triage-labels.md`** and **`docs/agents/domain.md`**: the setup skill's seeds.
-- **`docs/agents/backlog.yaml`**: this skill's [backlog.yaml](./backlog.yaml), with `merge.allow` set to the user's answer.
+- **`docs/agents/backlog.yaml`**: this skill's [backlog.yaml](./backlog.yaml), with `merge.allow` and `traces` set to the user's answers.
 - **`docs/agents/updates.md`**: this skill's [updates.md](./updates.md), with `<CHANNEL>` replaced by `#<channel>` or `none`.
 
 Add these sub-blocks to the end of the `## Agent skills` block:
